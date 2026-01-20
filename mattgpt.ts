@@ -7,8 +7,12 @@ const dataPath = "shakespeare.txt";
 const vocabSize = 256;
 const contextLength = 64;
 const batchSize = 16;
-const baseSteps = 2000;
+const baseSteps = 10000;
 const lr = 1e-3;
+const adamwBeta1 = 0.9;
+const adamwBeta2 = 0.999;
+const adamwEps = 1e-8;
+const adamwWeightDecay = 0.01;
 const overfit = process.argv.includes("--overfit");
 const debugStats = process.argv.includes("--debug-stats") || overfit;
 const debugTokenizer = process.argv.includes("--debug-tokenizer");
@@ -199,6 +203,48 @@ const nowMs = (): number => Number(process.hrtime.bigint()) / 1e6;
 const prompt = "To be, or not to be";
 const maxNewTokens = 50;
 
+type AdamWState = {
+  m: Float32Array;
+  v: Float32Array;
+};
+
+const adamwState = new WeakMap<Tensor, AdamWState>();
+let beta1Pow = 1;
+let beta2Pow = 1;
+
+const getAdamWState = (param: Tensor): AdamWState => {
+  const existing = adamwState.get(param);
+  if (existing) return existing;
+  const fresh = {
+    m: new Float32Array(param.size),
+    v: new Float32Array(param.size)
+  };
+  adamwState.set(param, fresh);
+  return fresh;
+};
+
+const adamwStep = (params: Tensor[]): void => {
+  beta1Pow *= adamwBeta1;
+  beta2Pow *= adamwBeta2;
+  const biasCorrection1 = 1 - beta1Pow;
+  const biasCorrection2 = 1 - beta2Pow;
+
+  for (const param of params) {
+    const state = getAdamWState(param);
+    for (let i = 0; i < param.size; i++) {
+      const grad = param.grad[i];
+      const m = (state.m[i] =
+        adamwBeta1 * state.m[i] + (1 - adamwBeta1) * grad);
+      const v = (state.v[i] =
+        adamwBeta2 * state.v[i] + (1 - adamwBeta2) * grad * grad);
+      const mHat = m / biasCorrection1;
+      const vHat = v / biasCorrection2;
+      const update = mHat / (Math.sqrt(vHat) + adamwEps);
+      param.data[i] -= lr * (update + adamwWeightDecay * param.data[i]);
+    }
+  }
+};
+
 const greedySample = (
   promptText: string,
   tokensToGenerate: number,
@@ -246,14 +292,10 @@ for (let step = 0; step < maxSteps; step++) {
   const flatTargets = targets.view([batchSize * contextLength]);
   const loss = crossEntropy(flatLogits, flatTargets);
 
-  model.parameters().forEach((p) => p.zeroGrad());
+  params.forEach((p) => p.zeroGrad());
   loss.backward();
 
-  for (const p of model.parameters()) {
-    for (let i = 0; i < p.size; i++) {
-      p.data[i] -= lr * p.grad[i];
-    }
-  }
+  adamwStep(params);
 
   stepTimeMs += nowMs() - stepStart;
   const logEvery = 100;
