@@ -1,7 +1,10 @@
 import { LayerNorm } from "./LayerNorm";
 import { FeedForward } from "./FeedForward";
 import { ModelComponent } from "./ModelComponent";
-import { MultiHeadAttention } from "./MultiHeadAttention";
+import {
+  MultiHeadAttention,
+  type MultiHeadAttentionCache
+} from "./MultiHeadAttention";
 import { Tape, Tensor } from "./Tensor";
 
 export type TransformerBlockConfig = {
@@ -10,6 +13,10 @@ export type TransformerBlockConfig = {
   contextLength: number;
   dropout: number;
   tape?: Tape;
+};
+
+export type TransformerBlockCache = {
+  attention: MultiHeadAttentionCache;
 };
 
 export class TransformerBlock extends ModelComponent {
@@ -42,10 +49,26 @@ export class TransformerBlock extends ModelComponent {
   }
 
   forward(x: Tensor): Tensor {
-    const attnOut = this.attn.forward(this.ln1.forward(x));
+    return this.forwardWithCache(x).output;
+  }
+
+  forwardWithCache(
+    x: Tensor,
+    cache?: TransformerBlockCache
+  ): { output: Tensor; cache: TransformerBlockCache } {
+    const attnResult = this.attn.forwardWithCache(
+      this.ln1.forward(x),
+      cache?.attention
+    );
+    const attnOut = attnResult.output;
     const resid1 = x.add(attnOut);
     const mlpOut = this.mlp.forward(this.ln2.forward(resid1));
-    return resid1.add(mlpOut);
+    return {
+      output: resid1.add(mlpOut),
+      cache: {
+        attention: attnResult.cache
+      }
+    };
   }
 
   parameters(): Tensor[] {

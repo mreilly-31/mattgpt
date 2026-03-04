@@ -10,6 +10,7 @@ import { MultiLayerPerceptron } from "./MultiLayerPerceptron";
 import { ModelComponent } from "./ModelComponent";
 import { Sequential } from "./Sequential";
 import { Tensor, Tape } from "./Tensor";
+import { AdamW } from "./AdamW";
 export {
   Value,
   Graph,
@@ -23,5 +24,6 @@ export {
   ModelComponent,
   Sequential,
   Tensor,
-  Tape
+  Tape,
+  AdamW
 }

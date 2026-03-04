@@ -1,155 +1,219 @@
-import fs from "node:fs";
-import { BPETokenizer } from "./tokenizers/BPETokenizer";
-import { MattGPT, Tape, Tensor } from "./structures";
-import { crossEntropy } from "./matt-torch";
+/**
+ * I've gone a little overboard on splitting out functionality into helpers
+ * I want this file to be as simple as possible to illustrate
+ * both model config and training loop
+ *
+ * everything is heavily class based
+ * this will allow me to hopefully easily extend functionality without
+ * changing interfaces too much
+ */
 
-const dataPath = "shakespeare.txt";
-const vocabSize = 256;
-const contextLength = 64;
-const batchSize = 16;
-const baseSteps = 10000;
-const lr = 1e-3;
-const adamwBeta1 = 0.9;
-const adamwBeta2 = 0.999;
-const adamwEps = 1e-8;
-const adamwWeightDecay = 0.01;
+import fs from "node:fs";
+import path from "node:path";
+import { config } from "./config";
+import type { TrainerCheckpointState } from "./data/checkpoints";
+import { encodeTextFileToTokenFile } from "./data/encodeTextFileToTokenFile";
+import { loadModelCheckpoint } from "./data/checkpoints";
+import { runInference } from "./data/infer";
+import { readTextFile } from "./data/readTextFile";
+import { runTraining } from "./data/train";
+import { TikTokenizer } from "./tokenizers/TikTokenizer";
+import { AdamW, MattGPT, Tape } from "./structures";
+import { WasmMatmul } from "./structures/WasmMatmul";
+
+const dataPath = config.data.path;
+const datasetStem = path.basename(dataPath, path.extname(dataPath));
+const inferMode = process.argv.includes("--infer");
 const overfit = process.argv.includes("--overfit");
 const debugStats = process.argv.includes("--debug-stats") || overfit;
 const debugTokenizer = process.argv.includes("--debug-tokenizer");
-const maxSteps = overfit ? 500 : baseSteps;
+const maxStepsEnv = Number(process.env.MAX_STEPS ?? 0);
+const maxSteps =
+  maxStepsEnv > 0 ? maxStepsEnv : overfit ? 500 : config.train.baseSteps;
+const dataMaxBytes = config.data.maxBytes;
+const logEveryEnv = Number(process.env.LOG_EVERY ?? 0);
+const logEvery =
+  logEveryEnv > 0 ? logEveryEnv : overfit ? 10 : config.train.logEvery;
+const sampleEvery = overfit ? 0 : config.train.sampleEvery;
+const readNumberArg = (flag: string, fallback: number): number => {
+  const idx = process.argv.indexOf(flag);
+  if (idx === -1) return fallback;
+  const raw = process.argv[idx + 1];
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    console.warn(`[setup] invalid ${flag} value "${raw}", using ${fallback}`);
+    return fallback;
+  }
+  return parsed;
+};
+const promptArg = (() => {
+  const idx = process.argv.indexOf("--prompt");
+  if (idx !== -1 && process.argv[idx + 1]) {
+    return process.argv[idx + 1];
+  }
+  return null;
+})();
+const inferTemperature = readNumberArg("--temperature", 0.8);
+const inferTopK = Math.max(0, Math.floor(readNumberArg("--top-k", 40)));
+const inferTopP = Math.min(1, Math.max(0, readNumberArg("--top-p", 0.95)));
+const inferRepetitionPenalty = readNumberArg("--repetition-penalty", 1.1);
+const inferNoRepeatNgram = Math.max(
+  0,
+  Math.floor(readNumberArg("--no-repeat-ngram", 3))
+);
+const useBestCheckpoint = process.argv.includes("--best");
 
-console.log("[setup] loading dataset");
-const rawText = fs.readFileSync(dataPath, "utf8");
+const useWasmMatmul = process.env.WASM_MATMUL !== "0";
+const useWasmLayerNorm = process.env.WASM_LAYERNORM !== "0";
+const useWasmCrossEntropy = process.env.WASM_CROSSENTROPY !== "0";
+const useWasmLinear = process.env.WASM_LINEAR !== "0";
+const useWasmAttention = process.env.WASM_ATTENTION !== "0";
+const useWasmAdamW = process.env.WASM_ADAMW !== "0";
+if (
+  useWasmMatmul ||
+  useWasmLayerNorm ||
+  useWasmCrossEntropy ||
+  useWasmLinear ||
+  useWasmAttention ||
+  useWasmAdamW
+) {
+  WasmMatmul.loadSync();
+  const enabled = [
+    useWasmMatmul ? "matmul" : null,
+    useWasmLayerNorm ? "layernorm" : null,
+    useWasmCrossEntropy ? "crossEntropy" : null,
+    useWasmLinear ? "linear" : null,
+    useWasmAttention ? "attention" : null,
+    useWasmAdamW ? "adamw" : null
+  ].filter(Boolean);
+  console.log(`[setup] wasm enabled: ${enabled.join(", ")}`);
+}
 
-const tokenizerPath = "checkpoints/tokenizer.json";
-let tokenizer: BPETokenizer;
+const dataFileStat = fs.statSync(dataPath);
+const dataFileSize = dataFileStat.size;
+const dataFileMtimeMs = Math.trunc(dataFileStat.mtimeMs);
+const dataLimitBytes =
+  dataMaxBytes && dataMaxBytes > 0
+    ? Math.min(dataMaxBytes, dataFileSize)
+    : dataFileSize;
+const dataPreviewBytes = Math.min(1_000_000, dataLimitBytes);
+if (dataLimitBytes !== dataFileSize) {
+  console.log(`[setup] data capped at ${dataLimitBytes} bytes`);
+}
+
+const tokenizerPath = `checkpoints/${datasetStem}.tokenizer.json`;
+let tokenizer: TikTokenizer;
 if (fs.existsSync(tokenizerPath)) {
   console.log("[tokenizer] loading saved tokenizer");
   const saved = JSON.parse(fs.readFileSync(tokenizerPath, "utf8"));
-  tokenizer = BPETokenizer.fromState(saved);
+  tokenizer = TikTokenizer.fromState(saved);
 } else {
-  console.log("[tokenizer] training");
-  tokenizer = new BPETokenizer();
-  tokenizer.train(rawText, vocabSize);
+  console.log(`[tokenizer] using tiktoken ${config.tokenizer.encoding}`);
+  tokenizer = new TikTokenizer(config.tokenizer.encoding);
   fs.mkdirSync("checkpoints", { recursive: true });
   fs.writeFileSync(tokenizerPath, JSON.stringify(tokenizer.getState()));
 }
 
-const encodedPath = "checkpoints/shakespeare.tokens.json";
-let encoded: number[];
-if (fs.existsSync(encodedPath)) {
-  console.log("[tokenizer] loading encoded tokens");
-  encoded = JSON.parse(fs.readFileSync(encodedPath, "utf8"));
-} else {
-  console.log("[tokenizer] encoding dataset");
-  encoded = tokenizer.encode(rawText);
-  fs.mkdirSync("checkpoints", { recursive: true });
-  fs.writeFileSync(encodedPath, JSON.stringify(encoded));
-}
-console.log(`[tokenizer] encoded length=${encoded.length}`);
 if (debugTokenizer) {
-  console.log("[tokenizer] debug checks");
-  let minId = Infinity;
-  let maxId = -Infinity;
-  let outOfRange = 0;
-  let nonInt = 0;
-  const freqs = new Array(vocabSize).fill(0);
-  for (let i = 0; i < encoded.length; i++) {
-    const id = encoded[i];
-    if (!Number.isInteger(id)) {
-      nonInt += 1;
-      continue;
-    }
-    if (id < 0 || id >= vocabSize) {
-      outOfRange += 1;
-      continue;
-    }
-    if (id < minId) minId = id;
-    if (id > maxId) maxId = id;
-    freqs[id] += 1;
-  }
-  const safeMin = minId === Infinity ? NaN : minId;
-  const safeMax = maxId === -Infinity ? NaN : maxId;
-  const totalValid = freqs.reduce((acc, cur) => acc + cur, 0);
-  const top = freqs
-    .map((count, id) => ({ id, count }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 5);
-  console.log(
-    `[tokenizer] id_range=${safeMin}-${safeMax} out_of_range=${outOfRange} non_int=${nonInt}`
-  );
-  if (totalValid > 0) {
-    const topStr = top
-      .map((entry) => `${entry.id}:${((entry.count / totalValid) * 100).toFixed(2)}%`)
-      .join(" ");
-    console.log(`[tokenizer] top_ids=${topStr}`);
-  }
-
-  const sampleOffsets = [
-    0,
-    Math.max(0, Math.floor(rawText.length / 2) - 100),
-    Math.max(0, rawText.length - 200)
-  ];
-  sampleOffsets.forEach((start, idx) => {
-    const slice = rawText.slice(start, start + 200);
-    const enc = tokenizer.encode(slice);
-    const dec = tokenizer.decode(enc);
-    const exact = dec === slice;
-    let mismatch = -1;
-    if (!exact) {
-      const len = Math.min(slice.length, dec.length);
-      for (let i = 0; i < len; i++) {
-        if (slice[i] !== dec[i]) {
-          mismatch = i;
-          break;
-        }
-      }
-      if (mismatch === -1 && slice.length !== dec.length) {
-        mismatch = len;
-      }
-    }
-    const label = exact ? "exact" : `mismatch_at=${mismatch}`;
-    console.log(
-      `[tokenizer] sample${idx + 1} chars=${slice.length} tokens=${enc.length} ${label}`
-    );
-  });
+  console.log("[setup] loading dataset preview");
+  const datasetText = readTextFile(dataPath, dataPreviewBytes);
+  tokenizer.debug(datasetText);
 }
+
+const vocabSize = tokenizer.vocabSize();
+if (!Number.isFinite(vocabSize) || vocabSize <= 0) {
+  throw new Error(`Tokenizer vocabSize is invalid: ${vocabSize}`);
+}
+const encodedPath = `checkpoints/${datasetStem}.tokens.bin`;
+const encodedMetaPath = `checkpoints/${datasetStem}.tokens.meta.json`;
+const shouldRebuildTokens = (): boolean => {
+  if (!fs.existsSync(encodedPath) || !fs.existsSync(encodedMetaPath)) {
+    return true;
+  }
+  try {
+    const meta = JSON.parse(fs.readFileSync(encodedMetaPath, "utf8"));
+    return (
+      meta?.encoding !== config.tokenizer.encoding ||
+      meta?.vocabSize !== vocabSize ||
+      meta?.dataLimitBytes !== dataLimitBytes ||
+      meta?.sourceFileSize !== dataFileSize ||
+      meta?.sourceFileMtimeMs !== dataFileMtimeMs
+    );
+  } catch {
+    return true;
+  }
+};
+if (shouldRebuildTokens()) {
+  console.log("[tokenizer] encoding dataset with tiktoken (streaming)");
+  fs.mkdirSync("checkpoints", { recursive: true });
+  const encoded = encodeTextFileToTokenFile({
+    inputPath: dataPath,
+    outputPath: encodedPath,
+    tokenizer,
+    maxBytes: dataLimitBytes
+  });
+  fs.writeFileSync(
+    encodedMetaPath,
+    JSON.stringify({
+      encoding: config.tokenizer.encoding,
+      vocabSize,
+      tokenCount: encoded.tokenCount,
+      dataLimitBytes,
+      sourceFileSize: dataFileSize,
+      sourceFileMtimeMs: dataFileMtimeMs,
+      encodedBytesRead: encoded.bytesRead
+    })
+  );
+  console.log(`[tokenizer] encoded tokens=${encoded.tokenCount}`);
+} else {
+  console.log("[tokenizer] loading encoded tokens");
+}
+const tokenFileSize = fs.statSync(encodedPath).size;
+const tokenCount = Math.floor(tokenFileSize / 4);
+console.log(`[tokenizer] token_count=${tokenCount}`);
 
 const tape = new Tape();
 const modelConfig = {
   vocabSize,
-  contextLength,
-  embedDim: 128,
-  numHeads: 4,
-  numLayers: 2,
-  dropout: overfit ? 0 : 0.1
+  contextLength: config.model.contextLength,
+  embedDim: config.model.embedDim,
+  numHeads: config.model.numHeads,
+  numLayers: config.model.numLayers,
+  dropout: overfit ? 0 : config.model.dropout,
 };
-const checkpointPath = "checkpoints/mattgpt.json";
+const checkpointPath = `checkpoints/${datasetStem}.mattgpt.json`;
+const bestCheckpointPath = `${checkpointPath}.best`;
+const checkpointLoadPath =
+  inferMode && useBestCheckpoint && fs.existsSync(bestCheckpointPath)
+    ? bestCheckpointPath
+    : checkpointPath;
+if (inferMode && useBestCheckpoint && !fs.existsSync(bestCheckpointPath)) {
+  console.warn(
+    `[setup] requested --best but no best checkpoint found at ${bestCheckpointPath}; using latest checkpoint`
+  );
+}
 let model: MattGPT;
-if (fs.existsSync(checkpointPath)) {
-  try {
-    const checkpoint = JSON.parse(fs.readFileSync(checkpointPath, "utf8"));
-    const savedConfig = checkpoint?.model?.config;
-    const configMatches =
-      savedConfig &&
-      savedConfig.vocabSize === modelConfig.vocabSize &&
-      savedConfig.contextLength === modelConfig.contextLength &&
-      savedConfig.embedDim === modelConfig.embedDim &&
-      savedConfig.numHeads === modelConfig.numHeads &&
-      savedConfig.numLayers === modelConfig.numLayers &&
-      savedConfig.dropout === modelConfig.dropout;
-    if (configMatches) {
-      model = MattGPT.fromState(checkpoint.model, tape);
-      console.log("[setup] loaded model checkpoint");
-    } else {
-      console.log("[setup] checkpoint config mismatch, starting fresh");
-      model = new MattGPT({ ...modelConfig, tape });
+let trainerState: TrainerCheckpointState | null = null;
+try {
+  const loaded = loadModelCheckpoint(checkpointLoadPath, modelConfig, tape, {
+    requireMatch: inferMode,
+  });
+  if (loaded) {
+    model = loaded.model;
+    trainerState = loaded.trainerState;
+    console.log(`[setup] loaded model checkpoint (${checkpointLoadPath})`);
+  } else {
+    if (inferMode) {
+      throw new Error("No checkpoint found for inference mode.");
     }
-  } catch (err) {
-    console.warn("[setup] failed to load checkpoint, starting fresh");
+    console.log("[setup] checkpoint config mismatch, starting fresh");
     model = new MattGPT({ ...modelConfig, tape });
   }
-} else {
+} catch (err) {
+  if (inferMode) {
+    throw err;
+  }
+  console.warn("[setup] failed to load checkpoint, starting fresh");
   model = new MattGPT({ ...modelConfig, tape });
 }
 model.train();
@@ -158,183 +222,131 @@ if (overfit) {
   console.log("[setup] overfit mode enabled");
 }
 
-const makeBatch = (fixedStart?: number): { inputs: Tensor; targets: Tensor } => {
-  const inputs = new Array(batchSize * contextLength);
-  const targets = new Array(batchSize * contextLength);
-  const maxStart = encoded.length - contextLength - 1;
-  if (maxStart <= 0) {
-    throw new Error("Dataset is too small for the chosen context length.");
+const prompt = config.train.prompt;
+const maxNewTokens = config.train.maxNewTokens;
+
+const optimizer = new AdamW({
+  lr: config.optimizer.lr,
+  beta1: config.optimizer.beta1,
+  beta2: config.optimizer.beta2,
+  eps: config.optimizer.eps,
+  weightDecay: config.optimizer.weightDecay,
+});
+model.setOptimizer(optimizer);
+
+let gradAccumSteps = Math.max(
+  1,
+  Number(
+    process.env.GRAD_ACCUM_STEPS ??
+      config.train.gradAccumSteps ??
+      1
+  )
+);
+let gradClipNormRaw = Number(
+  process.env.GRAD_CLIP_NORM ?? config.train.gradClipNorm ?? 1
+);
+let gradClipNorm =
+  Number.isFinite(gradClipNormRaw) && gradClipNormRaw > 0
+    ? gradClipNormRaw
+    : null;
+let lrBase = config.optimizer.lr;
+let lrWarmupSteps = config.optimizer.warmupSteps;
+let lrMaxSteps = config.optimizer.maxSteps;
+let startStep = 0;
+let tokensSeen = 0;
+let bestValLoss: number | null = null;
+let bestValStep: number | null = null;
+
+if (trainerState && !inferMode) {
+  if (process.env.GRAD_ACCUM_STEPS === undefined) {
+    gradAccumSteps = Math.max(1, trainerState.gradAccumSteps ?? gradAccumSteps);
   }
-  for (let b = 0; b < batchSize; b++) {
-    const start =
-      fixedStart === undefined
-        ? Math.floor(Math.random() * maxStart)
-        : Math.min(fixedStart, maxStart);
-    for (let t = 0; t < contextLength; t++) {
-      const idx = b * contextLength + t;
-      inputs[idx] = encoded[start + t];
-      targets[idx] = encoded[start + t + 1];
-    }
+  if (process.env.GRAD_CLIP_NORM === undefined) {
+    gradClipNorm = trainerState.gradClipNorm ?? gradClipNorm;
   }
-  return {
-    inputs: Tensor.fromArray([batchSize, contextLength], inputs),
-    targets: Tensor.fromArray([batchSize, contextLength], targets)
-  };
-};
-
-const stats = (values: Float32Array | number[]) => {
-  let min = Infinity;
-  let max = -Infinity;
-  let sum = 0;
-  let sumAbs = 0;
-  for (let i = 0; i < values.length; i++) {
-    const val = values[i];
-    if (val < min) min = val;
-    if (val > max) max = val;
-    sum += val;
-    sumAbs += Math.abs(val);
-  }
-  const mean = values.length ? sum / values.length : 0;
-  const meanAbs = values.length ? sumAbs / values.length : 0;
-  return { min, max, mean, meanAbs };
-};
-
-const nowMs = (): number => Number(process.hrtime.bigint()) / 1e6;
-const prompt = "To be, or not to be";
-const maxNewTokens = 50;
-
-type AdamWState = {
-  m: Float32Array;
-  v: Float32Array;
-};
-
-const adamwState = new WeakMap<Tensor, AdamWState>();
-let beta1Pow = 1;
-let beta2Pow = 1;
-
-const getAdamWState = (param: Tensor): AdamWState => {
-  const existing = adamwState.get(param);
-  if (existing) return existing;
-  const fresh = {
-    m: new Float32Array(param.size),
-    v: new Float32Array(param.size)
-  };
-  adamwState.set(param, fresh);
-  return fresh;
-};
-
-const adamwStep = (params: Tensor[]): void => {
-  beta1Pow *= adamwBeta1;
-  beta2Pow *= adamwBeta2;
-  const biasCorrection1 = 1 - beta1Pow;
-  const biasCorrection2 = 1 - beta2Pow;
-
-  for (const param of params) {
-    const state = getAdamWState(param);
-    for (let i = 0; i < param.size; i++) {
-      const grad = param.grad[i];
-      const m = (state.m[i] =
-        adamwBeta1 * state.m[i] + (1 - adamwBeta1) * grad);
-      const v = (state.v[i] =
-        adamwBeta2 * state.v[i] + (1 - adamwBeta2) * grad * grad);
-      const mHat = m / biasCorrection1;
-      const vHat = v / biasCorrection2;
-      const update = mHat / (Math.sqrt(vHat) + adamwEps);
-      param.data[i] -= lr * (update + adamwWeightDecay * param.data[i]);
-    }
-  }
-};
-
-const greedySample = (
-  promptText: string,
-  tokensToGenerate: number,
-  restoreTrain: boolean
-): string => {
-  model.eval();
-  let promptIds = tokenizer.encode(promptText);
-  for (let step = 0; step < tokensToGenerate; step++) {
-    const context = promptIds.slice(-contextLength);
-    const input = Tensor.fromArray([1, context.length], context);
-    const logits = model.forward(input);
-    const lastIndex = context.length - 1;
-    const lastLogits = logits.view([context.length, vocabSize]).data;
-    const offset = lastIndex * vocabSize;
-    let bestId = 0;
-    let bestVal = -Infinity;
-    for (let i = 0; i < vocabSize; i++) {
-      const val = lastLogits[offset + i];
-      if (val > bestVal) {
-        bestVal = val;
-        bestId = i;
-      }
-    }
-    promptIds.push(bestId);
-  }
-  const generated = tokenizer.decode(promptIds);
-  if (restoreTrain) {
-    model.train();
-  }
-  return generated;
-};
-
-console.log("[train] starting");
-const params = model.parameters();
-const numParams = params.reduce((acc, cur) => acc + cur.size, 0);
-console.log(`[train] parameters=${numParams}`);
-const startTime = nowMs();
-let stepTimeMs = 0;
-for (let step = 0; step < maxSteps; step++) {
-  const stepStart = nowMs();
-  const { inputs, targets } = makeBatch(overfit ? 0 : undefined);
-  tape.clear();
-  const logits = model.forward(inputs);
-  const flatLogits = logits.view([batchSize * contextLength, vocabSize]);
-  const flatTargets = targets.view([batchSize * contextLength]);
-  const loss = crossEntropy(flatLogits, flatTargets);
-
-  params.forEach((p) => p.zeroGrad());
-  loss.backward();
-
-  adamwStep(params);
-
-  stepTimeMs += nowMs() - stepStart;
-  const logEvery = 100;
-  if (step % logEvery === 0) {
-    const avgStepMs = stepTimeMs / (step + 1);
-    const elapsedMs = nowMs() - startTime;
-    console.log(
-      `[train] step=${step} loss=${loss.data[0].toFixed(4)} avg_step_ms=${avgStepMs.toFixed(2)} elapsed_s=${(elapsedMs / 1000).toFixed(1)}`
-    );
-    if (debugStats) {
-      const logitStats = stats(flatLogits.data);
-      const gradStats = stats(params[0].grad);
+  if (trainerState.optimizer) {
+    try {
+      optimizer.loadState(trainerState.optimizer, model.parameters());
       console.log(
-        `[stats] logits min=${logitStats.min.toFixed(4)} max=${logitStats.max.toFixed(4)} mean=${logitStats.mean.toFixed(4)} meanAbs=${logitStats.meanAbs.toFixed(4)} grad0_meanAbs=${gradStats.meanAbs.toFixed(6)}`
+        `[setup] restored optimizer state step=${trainerState.globalStep}`
       );
-      if (step === 0) {
-        const targetStats = stats(flatTargets.data);
-        console.log(
-          `[stats] targets min=${targetStats.min.toFixed(0)} max=${targetStats.max.toFixed(0)}`
+      startStep = Math.max(0, trainerState.globalStep ?? 0);
+      tokensSeen = Math.max(0, trainerState.tokensSeen ?? 0);
+      bestValLoss = trainerState.bestValLoss ?? null;
+      bestValStep = trainerState.bestValStep ?? null;
+      if (optimizer.stepNum() !== startStep) {
+        console.warn(
+          `[setup] optimizer step (${optimizer.stepNum()}) does not match global step (${startStep}); resume may not be exact`
         );
       }
-    }
-    if (!overfit) {
-      const sample = greedySample(prompt, maxNewTokens, true);
-      console.log("[infer] sample:");
-      console.log(sample);
+    } catch (err) {
+      console.warn(
+        `[setup] failed to restore optimizer state: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
     }
   }
+  if (trainerState.scheduler) {
+    lrBase = trainerState.scheduler.baseLr;
+    lrWarmupSteps = trainerState.scheduler.warmupSteps;
+    lrMaxSteps = trainerState.scheduler.maxSteps;
+    console.log(
+      `[setup] restored scheduler state base_lr=${lrBase} warmup_steps=${lrWarmupSteps} max_steps=${lrMaxSteps}`
+    );
+  }
+}
+if (startStep >= maxSteps && !inferMode) {
+  console.log(
+    `[setup] resume step ${startStep} is >= max steps ${maxSteps}; no further training updates will run`
+  );
 }
 
-console.log("[train] done, saving checkpoint");
-const checkpoint = {
-  model: model.getState(),
-  tokenizer: tokenizer.getState()
-};
-fs.mkdirSync("checkpoints", { recursive: true });
-fs.writeFileSync("checkpoints/mattgpt.json", JSON.stringify(checkpoint));
-
-console.log("[infer] running greedy sampling");
-const generated = greedySample(prompt, maxNewTokens, false);
-console.log("[infer] output:");
-console.log(generated);
+if (inferMode) {
+  runInference(model, tokenizer, {
+    promptArg,
+    prompt,
+    maxNewTokens,
+    contextLength: config.model.contextLength,
+    vocabSize,
+    sampling: {
+      temperature: inferTemperature,
+      topK: inferTopK,
+      topP: inferTopP,
+      repetitionPenalty: inferRepetitionPenalty,
+      noRepeatNgramSize: inferNoRepeatNgram
+    }
+  });
+} else {
+  runTraining(model, tokenizer, {
+    dataPath: encodedPath,
+    dataTokenCount: tokenCount,
+    valSplit: config.data.valSplit,
+    valEvery: config.train.valEvery,
+    valBatches: config.train.valBatches,
+    contextLength: config.model.contextLength,
+    batchSize: config.train.batchSize,
+    vocabSize,
+    maxSteps,
+    logEvery,
+    sampleEvery,
+    saveEvery: config.train.saveEvery,
+    prompt,
+    maxNewTokens,
+    checkpointPath,
+    debugStats,
+    overfit,
+    optimizer,
+    tape,
+    lrWarmupSteps,
+    lrMaxSteps,
+    lrBase,
+    gradAccumSteps,
+    gradClipNorm,
+    startStep,
+    tokensSeen,
+    bestValLoss,
+    bestValStep,
+    bestCheckpointPath
+  });
+}

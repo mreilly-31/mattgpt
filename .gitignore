@@ -8,3 +8,8 @@ node_modules/
 
 .ipynb_checkpoints/
 **/.ipynb_checkpoints/
+
+*.txt 
+
+# json model files getting too big
+checkpoints/*

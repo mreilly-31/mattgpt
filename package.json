@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "tiktoken": "^1.0.22",
     "ts-graphviz": "^3.0.6",
     "tsx": "^4.20.6"
   },
@@ -9,7 +10,8 @@
   "main": "index.ts",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "bench": "npx tsx scripts/bench-runner.ts"
+    "bench": "npx tsx scripts/bench-runner.ts",
+    "wasm:build": "emcc -O3 -s STANDALONE_WASM=1 -s EXPORTED_FUNCTIONS='[\"_matmul_f32\",\"_matmul_backward_f32\",\"_layernorm_f32\",\"_layernorm_backward_f32\",\"_cross_entropy_f32\",\"_cross_entropy_backward_f32\",\"_matmul_bias_act_f32\",\"_matmul_bias_act_backward_f32\",\"_attention_fwd_f32\",\"_attention_bwd_f32\",\"_adamw_f32\",\"_alloc\",\"_reset_heap\"]' -s ERROR_ON_UNDEFINED_SYMBOLS=0 -s INITIAL_MEMORY=268435456 -s ALLOW_MEMORY_GROWTH=1 -o wasm/matmul.wasm wasm/matmul.c"
   },
   "author": "matt.reilly@playbookexp.com",
   "license": "MIT",

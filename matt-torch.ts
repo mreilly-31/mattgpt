@@ -1,4 +1,5 @@
 import { Tape, Tensor } from "./structures/Tensor";
+import { WasmMatmul } from "./structures/WasmMatmul";
 import { Value } from "./structures/Value";
 
 // super basic random sample algorithm, I'm sure its good enough
@@ -176,10 +177,118 @@ export const oneHotTensor = (
 };
 
 export const crossEntropy = (logits: Tensor, target: Tensor): Tensor => {
-  const logProbs = logits.logsoftmax(1);
-  const targetOneHot = oneHotTensor(target, logits.shape[1]);
-  const picked = logProbs.mul(targetOneHot).sum(1);
-  return picked.sum().mulScalar(-1 / logits.shape[0]);
+  if (logits.shape.length !== 2 || target.shape.length !== 1) {
+    throw new Error("crossEntropy expects logits [batch, classes] and target [batch]");
+  }
+  const rows = logits.shape[0];
+  const cols = logits.shape[1];
+  if (rows <= 0 || cols <= 0) {
+    throw new Error("crossEntropy expects non-empty logits");
+  }
+  if (target.size !== rows) {
+    throw new Error("crossEntropy target size must match batch size");
+  }
+  const rowStride = logits.strides[0];
+  const colStride = logits.strides[1];
+  const targetStride = target.strides[0];
+  const readTarget = (row: number): number => {
+    const idx = target.data[row * targetStride];
+    if (!Number.isInteger(idx) || idx < 0 || idx >= cols) {
+      throw new Error(`Target index ${idx} is out of bounds`);
+    }
+    return idx;
+  };
+
+  const useWasm = process.env.WASM_CROSSENTROPY !== "0";
+  if (useWasm) {
+    if (logits.strides[1] !== 1 || logits.strides[0] !== cols) {
+      throw new Error("crossEntropy requires contiguous logits");
+    }
+    if (target.strides[0] !== 1) {
+      throw new Error("crossEntropy requires contiguous targets");
+    }
+    for (let i = 0; i < target.size; i++) {
+      readTarget(i);
+    }
+    const wasm = WasmMatmul.get();
+    if (!wasm) {
+      throw new Error("WASM crossEntropy requested but not initialized.");
+    }
+    const lossValue = wasm.crossEntropy(logits.data, target.data, rows, cols);
+    const out = Tensor.scalar(lossValue, logits.requiresGrad, logits.tape);
+    if (logits.requiresGrad && logits.tape) {
+      logits.tape.add({
+        backward: () => {
+          wasm.crossEntropyBackward(
+            logits.data,
+            target.data,
+            logits.grad,
+            rows,
+            cols
+          );
+        }
+      });
+    }
+    return out;
+  }
+
+  let loss = 0;
+  for (let row = 0; row < rows; row++) {
+    const rowBase = row * rowStride;
+    let maxLogit = -Infinity;
+    for (let col = 0; col < cols; col++) {
+      const value = logits.data[rowBase + col * colStride];
+      if (value > maxLogit) {
+        maxLogit = value;
+      }
+    }
+    let sumExp = 0;
+    for (let col = 0; col < cols; col++) {
+      const value = logits.data[rowBase + col * colStride];
+      sumExp += Math.exp(value - maxLogit);
+    }
+    const targetIdx = readTarget(row);
+    const targetLogit = logits.data[rowBase + targetIdx * colStride];
+    loss += Math.log(sumExp) + maxLogit - targetLogit;
+  }
+
+  const out = Tensor.scalar(loss / rows, logits.requiresGrad, logits.tape);
+  if (logits.requiresGrad && logits.tape) {
+    logits.tape.add({
+      backward: () => {
+        const upstream = out.grad[0];
+        if (upstream === 0) return;
+        const scale = upstream / rows;
+        for (let row = 0; row < rows; row++) {
+          const rowBase = row * rowStride;
+          let maxLogit = -Infinity;
+          for (let col = 0; col < cols; col++) {
+            const value = logits.data[rowBase + col * colStride];
+            if (value > maxLogit) {
+              maxLogit = value;
+            }
+          }
+          let sumExp = 0;
+          for (let col = 0; col < cols; col++) {
+            const value = logits.data[rowBase + col * colStride];
+            sumExp += Math.exp(value - maxLogit);
+          }
+          const invSumExp = 1 / sumExp;
+          const targetIdx = readTarget(row);
+          for (let col = 0; col < cols; col++) {
+            const value = logits.data[rowBase + col * colStride];
+            const softmax = Math.exp(value - maxLogit) * invSumExp;
+            let grad = softmax * scale;
+            if (col === targetIdx) {
+              grad -= scale;
+            }
+            logits.grad[rowBase + col * colStride] += grad;
+          }
+        }
+      }
+    });
+  }
+  return out;
 };
 
 export const triu = (input: Tensor, diagonal = 0, grad: boolean = true): Tensor => {

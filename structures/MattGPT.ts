@@ -1,7 +1,11 @@
 import { LayerNorm } from "./LayerNorm";
 import { ModelComponent } from "./ModelComponent";
 import { Tape, Tensor } from "./Tensor";
-import { TransformerBlock, TransformerBlockConfig } from "./TransformerBlock";
+import {
+  TransformerBlock,
+  type TransformerBlockCache,
+  type TransformerBlockConfig
+} from "./TransformerBlock";
 
 export type MattGPTConfig = {
   vocabSize: number;
@@ -23,6 +27,11 @@ export type MattGPTState = {
   tensors: TensorState[];
 };
 
+export type MattGPTCache = {
+  layerCaches: TransformerBlockCache[];
+  tokenCount: number;
+};
+
 export class MattGPT extends ModelComponent {
   private vocabSize: number;
   private contextLength: number;
@@ -35,6 +44,12 @@ export class MattGPT extends ModelComponent {
   private blocks: TransformerBlock[];
   private lnFinal: LayerNorm;
   private head: Tensor;
+  private optimizer?: { step: (params: Tensor[]) => void };
+  private profileCalls = 0;
+  private profileEmbedMs = 0;
+  private profileBlockMs: number[] = [];
+  private profileLnMs = 0;
+  private profileHeadMs = 0;
 
   constructor(config: MattGPTConfig) {
     super();
@@ -45,15 +60,36 @@ export class MattGPT extends ModelComponent {
     this.numLayers = config.numLayers;
     this.dropout = config.dropout;
 
-    const tokenData = new Array(this.vocabSize * this.embedDim)
-      .fill(0)
-      .map(() => Math.random() * 0.02 - 0.01);
-    const posData = new Array(this.contextLength * this.embedDim)
-      .fill(0)
-      .map(() => Math.random() * 0.02 - 0.01);
-    const headData = new Array(this.embedDim * this.vocabSize)
-      .fill(0)
-      .map(() => Math.random() * 0.02 - 0.01);
+    if (!Number.isFinite(this.vocabSize) || this.vocabSize <= 0) {
+      throw new Error(`Invalid vocabSize: ${this.vocabSize}`);
+    }
+    if (!Number.isFinite(this.embedDim) || this.embedDim <= 0) {
+      throw new Error(`Invalid embedDim: ${this.embedDim}`);
+    }
+
+    const tokenCount = this.vocabSize * this.embedDim;
+    const posCount = this.contextLength * this.embedDim;
+    const headCount = this.embedDim * this.vocabSize;
+    if (
+      !Number.isFinite(tokenCount) ||
+      !Number.isFinite(posCount) ||
+      !Number.isFinite(headCount)
+    ) {
+      throw new Error("Invalid tensor size for embeddings.");
+    }
+
+    const tokenData = new Float32Array(tokenCount);
+    for (let i = 0; i < tokenCount; i++) {
+      tokenData[i] = Math.random() * 0.02 - 0.01;
+    }
+    const posData = new Float32Array(posCount);
+    for (let i = 0; i < posCount; i++) {
+      posData[i] = Math.random() * 0.02 - 0.01;
+    }
+    const headData = new Float32Array(headCount);
+    for (let i = 0; i < headCount; i++) {
+      headData[i] = Math.random() * 0.02 - 0.01;
+    }
 
     const tape = config.tape;
     this.tokenEmbedding = Tensor.fromArray(
@@ -88,7 +124,33 @@ export class MattGPT extends ModelComponent {
     );
   }
 
+  setOptimizer(optimizer: { step: (params: Tensor[]) => void }): void {
+    this.optimizer = optimizer;
+  }
+
+  step(): void {
+    if (!this.optimizer) {
+      // silently exit for now
+      return;
+    }
+    this.optimizer.step(this.parameters());
+  }
+
+  private buildPositionIndices(start: number, count: number): Tensor {
+    const data = new Array(count);
+    for (let i = 0; i < count; i++) {
+      data[i] = start + i;
+    }
+    return Tensor.fromArray([count], data);
+  }
+
   forward(idx: Tensor): Tensor {
+    const doProfile = process.env.PROFILE_LAYERS === "1";
+    const profileEvery = Math.max(
+      1,
+      Number(process.env.PROFILE_LAYERS_EVERY ?? 50)
+    );
+    const profileStart = doProfile ? process.hrtime.bigint() : 0n;
     if (idx.shape.length !== 2) {
       throw new Error("MattGPT.forward expects [batch, time] token indices");
     }
@@ -97,6 +159,13 @@ export class MattGPT extends ModelComponent {
       throw new Error("Sequence length exceeds context length");
     }
 
+    let t0 = 0n;
+    if (doProfile) {
+      if (this.profileBlockMs.length !== this.blocks.length) {
+        this.profileBlockMs = new Array(this.blocks.length).fill(0);
+      }
+      t0 = process.hrtime.bigint();
+    }
     const tokenEmb = this.tokenEmbedding.gather(0, idx);
     const posData = new Array(time);
     for (let i = 0; i < time; i++) {
@@ -108,14 +177,116 @@ export class MattGPT extends ModelComponent {
       .view([1, time, this.embedDim]);
 
     let x = tokenEmb.add(posEmb);
+    if (doProfile) {
+      const t1 = process.hrtime.bigint();
+      this.profileEmbedMs += Number(t1 - t0) / 1e6;
+      t0 = t1;
+    }
     for (const block of this.blocks) {
       x = block.forward(x);
+      if (doProfile) {
+        const t1 = process.hrtime.bigint();
+        const idx = this.blocks.indexOf(block);
+        if (idx !== -1) {
+          this.profileBlockMs[idx] += Number(t1 - t0) / 1e6;
+        }
+        t0 = t1;
+      }
+    }
+    x = this.lnFinal.forward(x);
+    if (doProfile) {
+      const t1 = process.hrtime.bigint();
+      this.profileLnMs += Number(t1 - t0) / 1e6;
+      t0 = t1;
+    }
+
+    const flat = x.view([batch * time, this.embedDim]);
+    const logits = flat.matmul(this.head).view([batch, time, this.vocabSize]);
+    if (doProfile) {
+      const t1 = process.hrtime.bigint();
+      this.profileHeadMs += Number(t1 - t0) / 1e6;
+      this.profileCalls += 1;
+      if (this.profileCalls % profileEvery === 0) {
+        const avgEmbed = this.profileEmbedMs / this.profileCalls;
+        const avgLn = this.profileLnMs / this.profileCalls;
+        const avgHead = this.profileHeadMs / this.profileCalls;
+        const blockParts = this.profileBlockMs
+          .map((val, i) => `block${i}=${(val / this.profileCalls).toFixed(3)}ms`)
+          .join(" ");
+        console.log(
+          `[profile] forward avg embed=${avgEmbed.toFixed(3)}ms ${blockParts} ln=${avgLn.toFixed(3)}ms head=${avgHead.toFixed(3)}ms`
+        );
+      }
+    }
+    return logits;
+  }
+
+  forwardWithCache(
+    idx: Tensor,
+    cache?: MattGPTCache
+  ): { logits: Tensor; cache: MattGPTCache } {
+    if (idx.shape.length !== 2) {
+      throw new Error("MattGPT.forwardWithCache expects [batch, time] token indices");
+    }
+    const [batch, time] = idx.shape;
+    if (time <= 0) {
+      throw new Error("MattGPT.forwardWithCache expects time > 0");
+    }
+    if (time > this.contextLength) {
+      throw new Error("Sequence length exceeds context length");
+    }
+    if (cache && cache.layerCaches.length !== this.blocks.length) {
+      throw new Error("Cache layer count does not match model layers");
+    }
+
+    const maxPastTokens = Math.max(0, this.contextLength - time);
+    const trimmedLayerCaches = cache
+      ? cache.layerCaches.map((layerCache) => {
+          const keyTokens = layerCache.attention.keys.shape[1];
+          if (keyTokens <= maxPastTokens) {
+            return layerCache;
+          }
+          const keepStart = keyTokens - maxPastTokens;
+          return {
+            attention: {
+              keys: layerCache.attention.keys.slice(1, keepStart, keyTokens),
+              values: layerCache.attention.values.slice(1, keepStart, keyTokens)
+            }
+          };
+        })
+      : undefined;
+
+    const pastTokens = trimmedLayerCaches
+      ? trimmedLayerCaches[0]?.attention.keys.shape[1] ?? 0
+      : 0;
+
+    const tokenEmb = this.tokenEmbedding.gather(0, idx);
+    const posIndices = this.buildPositionIndices(pastTokens, time);
+    const posEmb = this.positionEmbedding
+      .gather(0, posIndices)
+      .view([1, time, this.embedDim]);
+
+    let x = tokenEmb.add(posEmb);
+    const nextLayerCaches = new Array<TransformerBlockCache>(this.blocks.length);
+    for (let layer = 0; layer < this.blocks.length; layer++) {
+      const result = this.blocks[layer].forwardWithCache(
+        x,
+        trimmedLayerCaches?.[layer]
+      );
+      x = result.output;
+      nextLayerCaches[layer] = result.cache;
     }
     x = this.lnFinal.forward(x);
 
     const flat = x.view([batch * time, this.embedDim]);
     const logits = flat.matmul(this.head).view([batch, time, this.vocabSize]);
-    return logits;
+    return {
+      logits,
+      cache: {
+        layerCaches: nextLayerCaches,
+        tokenCount: Math.min(this.contextLength, pastTokens + time)
+      }
+    };
   }
 
   getState(): MattGPTState {

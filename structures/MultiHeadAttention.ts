@@ -3,6 +3,7 @@ import { Dropout } from "./Dropout";
 import { Linear } from "./Linear";
 import { ModelComponent } from "./ModelComponent";
 import { Tape, Tensor } from "./Tensor";
+import { WasmMatmul } from "./WasmMatmul";
 
 interface MultiHeadAttentionConfig {
   dims_in: number;
@@ -13,6 +14,16 @@ interface MultiHeadAttentionConfig {
   training: boolean;
   tape?: Tape;
 }
+
+export type MultiHeadAttentionCache = {
+  keys: Tensor;
+  values: Tensor;
+};
+
+type MultiHeadAttentionForwardResult = {
+  output: Tensor;
+  cache: MultiHeadAttentionCache;
+};
 
 export class MultiHeadAttention extends ModelComponent{
   dims_in: number;
@@ -71,35 +82,155 @@ export class MultiHeadAttention extends ModelComponent{
     return this;
   }
 
-  forward(x: Tensor) {
+  forward(x: Tensor): Tensor {
+    return this.forwardWithCache(x).output;
+  }
+
+  forwardWithCache(
+    x: Tensor,
+    cache?: MultiHeadAttentionCache
+  ): MultiHeadAttentionForwardResult {
     const [b, num_tokens, dims_in] = x.shape;
 
     const flatX = x.view([b * num_tokens, dims_in]);
-    let keys = this.W_key.forward(flatX).view([
-      b,
-      num_tokens,
-      this.dims_out
-    ]);
-    let queries = this.W_query.forward(flatX).view([
-      b,
-      num_tokens,
-      this.dims_out
-    ]);
-    let values = this.W_value.forward(flatX).view([
-      b,
-      num_tokens,
-      this.dims_out
-    ]);
+    const keys = this.W_key.forward(flatX).view([b, num_tokens, this.dims_out]);
+    const queries = this.W_query
+      .forward(flatX)
+      .view([b, num_tokens, this.dims_out]);
+    const values = this.W_value
+      .forward(flatX)
+      .view([b, num_tokens, this.dims_out]);
 
-    keys = keys.view([b, num_tokens, this.num_heads, this.head_dim]);
-    queries = queries.view([b, num_tokens, this.num_heads, this.head_dim]);
-    values = values.view([b, num_tokens, this.num_heads, this.head_dim]);
+    const q = queries.view([b, num_tokens, this.num_heads, this.head_dim]);
+    const newKeys = keys.view([b, num_tokens, this.num_heads, this.head_dim]);
+    const newValues = values.view([b, num_tokens, this.num_heads, this.head_dim]);
+    const allKeys = cache ? Tensor.concat(1, [cache.keys, newKeys]) : newKeys;
+    const allValues = cache
+      ? Tensor.concat(1, [cache.values, newValues])
+      : newValues;
+    const nextCache: MultiHeadAttentionCache = {
+      keys: allKeys,
+      values: allValues
+    };
 
-    keys = keys.transpose(1, 2);
-    queries = queries.transpose(1, 2);
-    values = values.transpose(1, 2);
+    if (cache) {
+      if (num_tokens !== 1) {
+        throw new Error("Cached attention expects single-token input.");
+      }
+      let qT = q.transpose(1, 2);
+      const kT = allKeys.transpose(1, 2);
+      const vT = allValues.transpose(1, 2);
+      let attnWeights = qT
+        .matmul(kT.transpose(2, 3))
+        .divScalar(this.head_dim ** 0.5)
+        .softmax(-1);
+      attnWeights = this.dropout.forward(attnWeights);
 
-    let attn_scores = queries.matmul(keys.transpose(2, 3));
+      let contextVector = attnWeights.matmul(vT).transpose(1, 2);
+      contextVector = contextVector.view([b, num_tokens, this.dims_out]);
+      contextVector = this.out_proj.forward(contextVector);
+      return { output: contextVector, cache: nextCache };
+    }
+
+    const useWasm = process.env.WASM_ATTENTION !== "0";
+    const dropoutActive = this.training && this.dropout.p > 0;
+    if (useWasm) {
+      const expected = [
+        num_tokens * this.num_heads * this.head_dim,
+        this.num_heads * this.head_dim,
+        this.head_dim,
+        1
+      ];
+      const isContiguous =
+        q.strides.every((stride, idx) => stride === expected[idx]) &&
+        newKeys.strides.every((stride, idx) => stride === expected[idx]) &&
+        newValues.strides.every((stride, idx) => stride === expected[idx]);
+      if (isContiguous) {
+        const wasm = WasmMatmul.get();
+        if (!wasm) {
+          throw new Error("WASM attention requested but not initialized.");
+        }
+        const maskData =
+          dropoutActive
+            ? (() => {
+                const keepProb = 1 - this.dropout.p;
+                const scale = 1 / keepProb;
+                const size = b * this.num_heads * num_tokens * num_tokens;
+                const mask = new Float32Array(size);
+                for (let idx = 0; idx < size; idx++) {
+                  mask[idx] = Math.random() < keepProb ? scale : 0;
+                }
+                return mask;
+              })()
+            : null;
+        const tape = (() => {
+          const t = queries.tape ?? keys.tape ?? values.tape;
+          if (queries.tape && t && queries.tape !== t) {
+            throw new Error("Mixed tapes are not supported");
+          }
+          if (keys.tape && t && keys.tape !== t) {
+            throw new Error("Mixed tapes are not supported");
+          }
+          if (values.tape && t && values.tape !== t) {
+            throw new Error("Mixed tapes are not supported");
+          }
+          return t;
+        })();
+        const requiresGrad =
+          queries.requiresGrad || keys.requiresGrad || values.requiresGrad;
+        const out = new Tensor([b, num_tokens, this.num_heads, this.head_dim], {
+          requiresGrad,
+          tape
+        });
+        wasm.attentionForward(
+          q.data,
+          newKeys.data,
+          newValues.data,
+          maskData,
+          out.data,
+          b,
+          num_tokens,
+          this.num_heads,
+          this.head_dim
+        );
+        if (requiresGrad && tape) {
+          tape.add({
+            backward: () => {
+              wasm.attentionBackward(
+                q.data,
+                newKeys.data,
+                newValues.data,
+                maskData,
+                out.grad,
+                q.grad,
+                newKeys.grad,
+                newValues.grad,
+                b,
+                num_tokens,
+                this.num_heads,
+                this.head_dim,
+                queries.requiresGrad,
+                keys.requiresGrad,
+                values.requiresGrad
+              );
+            }
+          });
+        }
+        const context_vector = out
+          .view([b, num_tokens, this.dims_out]);
+        return { output: this.out_proj.forward(context_vector), cache: nextCache };
+      }
+    }
+
+    let kT = newKeys;
+    let qT = q;
+    let vT = newValues;
+
+    kT = kT.transpose(1, 2);
+    qT = qT.transpose(1, 2);
+    vT = vT.transpose(1, 2);
+
+    let attn_scores = qT.matmul(kT.transpose(2, 3));
     let mask_fill = this.mask.slice(0, 0, num_tokens).slice(1, 0, num_tokens);
     attn_scores = attn_scores.add(mask_fill.mulScalar(ninf));
 
@@ -108,11 +239,11 @@ export class MultiHeadAttention extends ModelComponent{
       .softmax(-1);
     attn_weights = this.dropout.forward(attn_weights);
 
-    let context_vector = attn_weights.matmul(values).transpose(1, 2);
+    let context_vector = attn_weights.matmul(vT).transpose(1, 2);
     context_vector = context_vector.view([b, num_tokens, this.dims_out]);
     context_vector = this.out_proj.forward(context_vector);
 
-    return context_vector;
+    return { output: context_vector, cache: nextCache };
   }
 
   parameters(): Tensor[] {

@@ -6,10 +6,15 @@ for fun
 
 it's not illegal
 
+
 **update**
 There is still a lot I could do to optimize, but matmul is just not gonna happen at any kind of scale with this setup
 gonna keep going, just will never actually build anything big
 
+
+1/20/26
+
+eventually i will write this in c. must produce a useable model in ts first
 
 
 ### Benchmark (TS)
