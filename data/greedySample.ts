@@ -1,5 +1,5 @@
 import { Tensor } from "../structures";
-import { TikTokenizer } from "../tokenizers/TikTokenizer";
+import type { Tokenizer } from "../tokenizers/Tokenizer";
 import { MattGPT, type MattGPTCache } from "../structures/MattGPT";
 
 export type SamplingOptions = {
@@ -177,7 +177,7 @@ const sampleFromScores = (
 
 export const sampleText = (
   model: MattGPT,
-  tokenizer: TikTokenizer,
+  tokenizer: Tokenizer,
   promptText: string,
   tokensToGenerate: number,
   contextLength: number,
@@ -190,53 +190,73 @@ export const sampleText = (
     ...(sampling ?? {})
   };
   model.eval();
-  let promptIds = tokenizer.encode(promptText);
-  if (promptIds.length === 0 || tokensToGenerate <= 0) {
-    const generated = tokenizer.decode(promptIds);
+  const tape = model.parameters()[0]?.tape;
+  const runWithoutGrad = <T>(fn: () => T): T =>
+    tape ? tape.noGrad(fn) : fn();
+
+  try {
+    let promptIds = tokenizer.encode(promptText);
+    if (promptIds.length === 0 || tokensToGenerate <= 0) {
+      return tokenizer.decode(promptIds);
+    }
+
+    return runWithoutGrad(() => {
+      const warmupContext = promptIds.slice(-contextLength);
+      const warmupInput = Tensor.fromArray(
+        [1, warmupContext.length],
+        warmupContext
+      );
+      let {
+        logits,
+        cache
+      }: { logits: Tensor; cache: MattGPTCache } = model.forwardWithCache(
+        warmupInput
+      );
+
+      for (let step = 0; step < tokensToGenerate; step++) {
+        const seqLen = logits.shape[1];
+        const lastLogits = logits.view([seqLen, vocabSize]).data;
+        const lastIndex = seqLen - 1;
+        const offset = lastIndex * vocabSize;
+        const nextId = sampleFromScores(
+          lastLogits.subarray(offset, offset + vocabSize),
+          options,
+          promptIds
+        );
+        promptIds.push(nextId);
+        if (step === tokensToGenerate - 1) {
+          break;
+        }
+        if (cache.tokenCount >= contextLength) {
+          // Absolute positional embeddings are baked into cached K/V, so
+          // sliding past contextLength requires re-prefilling the active window.
+          const windowContext = promptIds.slice(-contextLength);
+          const windowInput = Tensor.fromArray(
+            [1, windowContext.length],
+            windowContext
+          );
+          const nextResult = model.forwardWithCache(windowInput);
+          logits = nextResult.logits;
+          cache = nextResult.cache;
+        } else {
+          const nextInput = Tensor.fromArray([1, 1], [nextId]);
+          const nextResult = model.forwardWithCache(nextInput, cache);
+          logits = nextResult.logits;
+          cache = nextResult.cache;
+        }
+      }
+      return tokenizer.decode(promptIds);
+    });
+  } finally {
     if (restoreTrain) {
       model.train();
     }
-    return generated;
   }
-
-  const warmupContext = promptIds.slice(-contextLength);
-  const warmupInput = Tensor.fromArray([1, warmupContext.length], warmupContext);
-  let {
-    logits,
-    cache
-  }: { logits: Tensor; cache: MattGPTCache } = model.forwardWithCache(
-    warmupInput
-  );
-
-  for (let step = 0; step < tokensToGenerate; step++) {
-    const seqLen = logits.shape[1];
-    const lastLogits = logits.view([seqLen, vocabSize]).data;
-    const lastIndex = seqLen - 1;
-    const offset = lastIndex * vocabSize;
-    const nextId = sampleFromScores(
-      lastLogits.subarray(offset, offset + vocabSize),
-      options,
-      promptIds
-    );
-    promptIds.push(nextId);
-    if (step === tokensToGenerate - 1) {
-      break;
-    }
-    const nextInput = Tensor.fromArray([1, 1], [nextId]);
-    const nextResult = model.forwardWithCache(nextInput, cache);
-    logits = nextResult.logits;
-    cache = nextResult.cache;
-  }
-  const generated = tokenizer.decode(promptIds);
-  if (restoreTrain) {
-    model.train();
-  }
-  return generated;
 };
 
 export const greedySample = (
   model: MattGPT,
-  tokenizer: TikTokenizer,
+  tokenizer: Tokenizer,
   promptText: string,
   tokensToGenerate: number,
   contextLength: number,

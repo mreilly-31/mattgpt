@@ -21,6 +21,10 @@ export class ByteTokenizer {
     // Byte tokenizer requires no training.
   }
 
+  vocabSize(): number {
+    return 256;
+  }
+
   encode(text: string): number[] {
     return Array.from(encoder.encode(text));
   }
@@ -29,7 +33,7 @@ export class ByteTokenizer {
     return decoder.decode(new Uint8Array(ids));
   }
 
-  debug(text: string, vocabSize: number): void {
+  debug(text: string, vocabSize = 256): void {
     console.log("[tokenizer] debug checks");
     const encoded = this.encode(text);
     let minId = Infinity;

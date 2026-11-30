@@ -35,13 +35,13 @@ export class TokenFileDataLoader {
     const effectiveEnd = this.endToken ?? this.tokenCount;
     const range = effectiveEnd - this.startToken;
     const maxStart = range - this.contextLength - 1;
-    if (maxStart <= 0) {
+    if (maxStart < 0) {
       throw new Error("Dataset is too small for the chosen context length.");
     }
     for (let b = 0; b < this.batchSize; b++) {
       const start =
         fixedStart === undefined
-          ? Math.floor(Math.random() * maxStart)
+          ? Math.floor(Math.random() * (maxStart + 1))
           : Math.min(fixedStart, maxStart);
       const absoluteStart = this.startToken + start;
       const bytesRead = fs.readSync(

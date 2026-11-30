@@ -16,12 +16,16 @@ export function weightedRandomSample(
   for (let step = 0; step < numSamples; step++) {
     const randomNumber = randFloat(0, 1);
     let cursor = 0;
+    let picked = allowedResultValues[probabilities.length - 1];
     for (let i = 0; i < probabilities.length; i++) {
       cursor += probabilities[i];
       if (cursor >= randomNumber) {
-        result.push(allowedResultValues[i]);
+        picked = allowedResultValues[i];
         break;
       }
+    }
+    if (probabilities.length > 0) {
+      result.push(picked);
     }
   }
   return result;
@@ -69,13 +73,15 @@ export function multinomial(values: Tensor, numSamples: number): number[] {
   for (let sample = 0; sample < numSamples; sample++) {
     const r = randFloat(0, 1);
     let cursor = 0;
+    let picked = probabilities.length - 1;
     for (let i = 0; i < probabilities.length; i++) {
       cursor += probabilities[i];
       if (r <= cursor) {
-        draws.push(i);
+        picked = i;
         break;
       }
     }
+    draws.push(picked);
   }
 
   return draws;
@@ -219,12 +225,15 @@ export const crossEntropy = (logits: Tensor, target: Tensor): Tensor => {
     if (logits.requiresGrad && logits.tape) {
       logits.tape.add({
         backward: () => {
+          const upstream = out.grad[0];
+          if (upstream === 0) return;
           wasm.crossEntropyBackward(
             logits.data,
             target.data,
             logits.grad,
             rows,
-            cols
+            cols,
+            upstream
           );
         }
       });

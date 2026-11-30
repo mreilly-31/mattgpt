@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import { StringDecoder } from "node:string_decoder";
-import { TikTokenizer } from "../tokenizers/TikTokenizer";
+import type { Tokenizer } from "../tokenizers/Tokenizer";
 
 type EncodeTextFileOptions = {
   inputPath: string;
   outputPath: string;
-  tokenizer: TikTokenizer;
+  tokenizer: Tokenizer;
   maxBytes?: number;
   chunkBytes?: number;
 };

@@ -43,12 +43,42 @@ export class Dropout extends ModelComponent {
 
     const keepProb = 1 - this.p;
     const scale = 1 / keepProb;
-    const maskData = new Array(x.size);
-    for (let i = 0; i < x.size; i++) {
-      maskData[i] = Math.random() < keepProb ? scale : 0;
+    const threshold = Math.floor(keepProb * 4294967296);
+    const seed = ((Math.random() * 0xffffffff) >>> 0) || 0x6d2b79f5;
+
+    const out = new Tensor(x.shape, {
+      requiresGrad: x.requiresGrad,
+      tape: x.tape
+    });
+    const inData = x.data;
+    const outData = out.data;
+    const size = x.size;
+    let rng = seed;
+    for (let i = 0; i < size; i++) {
+      rng ^= rng << 13;
+      rng ^= rng >>> 17;
+      rng ^= rng << 5;
+      outData[i] = (rng >>> 0) < threshold ? inData[i] * scale : 0;
     }
-    const mask = Tensor.fromArray(x.shape, maskData);
-    return x.mul(mask);
+
+    if (x.requiresGrad && x.tape) {
+      x.tape.add({
+        backward: () => {
+          const inGrad = x.grad;
+          const outGrad = out.grad;
+          let bRng = seed;
+          for (let i = 0; i < size; i++) {
+            bRng ^= bRng << 13;
+            bRng ^= bRng >>> 17;
+            bRng ^= bRng << 5;
+            if ((bRng >>> 0) < threshold) {
+              inGrad[i] += outGrad[i] * scale;
+            }
+          }
+        }
+      });
+    }
+    return out;
   }
 
   parameters(): Tensor[] {

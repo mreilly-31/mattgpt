@@ -1,5 +1,5 @@
 import readline from "node:readline";
-import { TikTokenizer } from "../tokenizers/TikTokenizer";
+import type { Tokenizer } from "../tokenizers/Tokenizer";
 import { MattGPT } from "../structures/MattGPT";
 import { sampleText, type SamplingOptions } from "./greedySample";
 
@@ -14,7 +14,7 @@ type InferOptions = {
 
 export const runInference = (
   model: MattGPT,
-  tokenizer: TikTokenizer,
+  tokenizer: Tokenizer,
   options: InferOptions
 ): void => {
   console.log("[infer] mode enabled");

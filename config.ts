@@ -1,10 +1,11 @@
 export const config = {
   data: {
-    path: "ultrachat.txt",
+    path: "shakespeare.txt",
     maxBytes: 0,
-    valSplit: 0.02
+    valSplit: 0.1
   },
   tokenizer: {
+    type: "byte" as "byte" | "tiktoken",
     encoding: "gpt2"
   },
   model: {
@@ -17,24 +18,24 @@ export const config = {
   },
   train: {
     batchSize: 8,
-    gradAccumSteps: 4,
+    gradAccumSteps: 2,
     gradClipNorm: 1.0,
-    baseSteps: 20000,
-    saveEvery: 500,
-    logEvery: 500,
-    sampleEvery: 0,
-    valEvery: 500,
-    valBatches: 20,
-    prompt: "To be, or not to be",
-    maxNewTokens: 50
+    baseSteps: 1000,
+    saveEvery: 200,
+    logEvery: 25,
+    sampleEvery: 100,
+    valEvery: 100,
+    valBatches: 10,
+    prompt: "ROMEO:\n",
+    maxNewTokens: 200
   },
   optimizer: {
-    lr: 1e-3,
+    lr: 3e-3,
     beta1: 0.9,
     beta2: 0.999,
     eps: 1e-8,
     weightDecay: 0.05,
-    warmupSteps: 1000,
-    maxSteps: 20000
+    warmupSteps: 50,
+    maxSteps: 1000
   }
 };

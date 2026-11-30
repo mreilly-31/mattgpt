@@ -1,3 +1,4 @@
+import { randomNormal } from "../matt-torch";
 import { LayerNorm } from "./LayerNorm";
 import { ModelComponent } from "./ModelComponent";
 import { Tape, Tensor } from "./Tensor";
@@ -78,17 +79,18 @@ export class MattGPT extends ModelComponent {
       throw new Error("Invalid tensor size for embeddings.");
     }
 
+    const initStd = 0.02;
     const tokenData = new Float32Array(tokenCount);
     for (let i = 0; i < tokenCount; i++) {
-      tokenData[i] = Math.random() * 0.02 - 0.01;
+      tokenData[i] = randomNormal() * initStd;
     }
     const posData = new Float32Array(posCount);
     for (let i = 0; i < posCount; i++) {
-      posData[i] = Math.random() * 0.02 - 0.01;
+      posData[i] = randomNormal() * initStd;
     }
     const headData = new Float32Array(headCount);
     for (let i = 0; i < headCount; i++) {
-      headData[i] = Math.random() * 0.02 - 0.01;
+      headData[i] = randomNormal() * initStd;
     }
 
     const tape = config.tape;
@@ -110,6 +112,7 @@ export class MattGPT extends ModelComponent {
       numHeads: this.numHeads,
       contextLength: this.contextLength,
       dropout: this.dropout,
+      numLayers: this.numLayers,
       tape
     };
     this.blocks = new Array(this.numLayers)
@@ -289,8 +292,8 @@ export class MattGPT extends ModelComponent {
     };
   }
 
-  getState(): MattGPTState {
-    const config: Omit<MattGPTConfig, "tape"> = {
+  getConfig(): Omit<MattGPTConfig, "tape"> {
+    return {
       vocabSize: this.vocabSize,
       contextLength: this.contextLength,
       embedDim: this.embedDim,
@@ -298,6 +301,10 @@ export class MattGPT extends ModelComponent {
       numLayers: this.numLayers,
       dropout: this.dropout
     };
+  }
+
+  getState(): MattGPTState {
+    const config = this.getConfig();
     const tensors = this.parameters().map((tensor) => ({
       shape: [...tensor.shape],
       data: Array.from(tensor.data)

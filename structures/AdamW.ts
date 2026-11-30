@@ -106,6 +106,8 @@ export class AdamW {
     const useWasm = process.env.WASM_ADAMW !== "0";
 
     for (const param of params) {
+      const paramWeightDecay =
+        param.shape.length >= 2 ? this.options.weightDecay : 0;
       let state = this.state.get(param);
       if (!state) {
         state = {
@@ -128,7 +130,7 @@ export class AdamW {
           this.options.beta1,
           this.options.beta2,
           this.options.eps,
-          this.options.weightDecay,
+          paramWeightDecay,
           biasCorrection1,
           biasCorrection2
         );
@@ -144,7 +146,7 @@ export class AdamW {
         const vHat = v / biasCorrection2;
         const update = mHat / (Math.sqrt(vHat) + this.options.eps);
         param.data[i] -=
-          this.options.lr * (update + this.options.weightDecay * param.data[i]);
+          this.options.lr * (update + paramWeightDecay * param.data[i]);
       }
     }
   }

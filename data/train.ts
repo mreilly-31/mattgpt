@@ -6,7 +6,7 @@ import {
 } from "./checkpoints";
 import { crossEntropy } from "../matt-torch";
 import { AdamW, MattGPT, Tape } from "../structures";
-import { TikTokenizer } from "../tokenizers/TikTokenizer";
+import type { Tokenizer } from "../tokenizers/Tokenizer";
 
 type TrainOptions = {
   dataPath: string;
@@ -89,7 +89,8 @@ const lrSchedule = (
   step: number,
   baseLr: number,
   warmupSteps: number,
-  maxSteps: number
+  maxSteps: number,
+  minLrRatio = 0.1
 ): number => {
   if (maxSteps <= 0) return baseLr;
   if (step < warmupSteps) {
@@ -101,12 +102,13 @@ const lrSchedule = (
     Math.max(0, (step - warmupSteps) / Math.max(1, maxSteps - warmupSteps))
   );
   const cosine = 0.5 * (1 + Math.cos(Math.PI * progress));
-  return baseLr * cosine;
+  const minLr = baseLr * minLrRatio;
+  return minLr + (baseLr - minLr) * cosine;
 };
 
 export const runTraining = (
   model: MattGPT,
-  tokenizer: TikTokenizer,
+  tokenizer: Tokenizer,
   options: TrainOptions
 ): void => {
   const doProfile = process.env.PROFILE_TRAIN === "1";
@@ -116,14 +118,24 @@ export const runTraining = (
   let profileBackwardMs = 0;
   let profileStepMs = 0;
   console.log("[train] starting");
-  const valTokens = Math.max(
-    options.contextLength + 2,
-    Math.floor(options.dataTokenCount * options.valSplit)
-  );
-  const trainTokens = Math.max(
-    options.contextLength + 2,
-    options.dataTokenCount - valTokens
-  );
+  const minSplitTokens = options.contextLength + 1;
+  if (options.dataTokenCount < minSplitTokens) {
+    throw new Error(
+      `Dataset token count (${options.dataTokenCount}) is smaller than contextLength + 1 (${minSplitTokens}).`
+    );
+  }
+  const canSplitVal =
+    options.valSplit > 0 && options.dataTokenCount >= minSplitTokens * 2;
+  const valTokens = canSplitVal
+    ? Math.min(
+        options.dataTokenCount - minSplitTokens,
+        Math.max(
+          minSplitTokens,
+          Math.floor(options.dataTokenCount * options.valSplit)
+        )
+      )
+    : 0;
+  const trainTokens = options.dataTokenCount - valTokens;
   const trainLoader = new TokenFileDataLoader(
     options.dataPath,
     options.dataTokenCount,
@@ -132,14 +144,16 @@ export const runTraining = (
     0,
     trainTokens
   );
-  const valLoader = new TokenFileDataLoader(
-    options.dataPath,
-    options.dataTokenCount,
-    options.contextLength,
-    options.batchSize,
-    trainTokens,
-    trainTokens + valTokens
-  );
+  const valLoader = canSplitVal
+    ? new TokenFileDataLoader(
+        options.dataPath,
+        options.dataTokenCount,
+        options.contextLength,
+        options.batchSize,
+        trainTokens,
+        options.dataTokenCount
+      )
+    : null;
   const params = model.parameters();
   const saveOptimizerState = process.env.SAVE_OPTIMIZER_STATE === "1";
   const numParams = params.reduce((acc, cur) => acc + cur.size, 0);
@@ -253,7 +267,7 @@ export const runTraining = (
         gradScale = options.gradClipNorm / Math.max(1e-12, unclippedGradNorm);
         scaleGradients(params, gradScale);
       }
-      lastGradNorm = gradL2Norm(params);
+      lastGradNorm = unclippedGradNorm;
 
       const stepOptStart = doProfile ? nowMs() : 0;
       options.optimizer.step(params);
@@ -298,16 +312,18 @@ export const runTraining = (
             );
           }
         }
-        if (
-          options.valEvery > 0 &&
-          step > 0 &&
-          step % options.valEvery === 0
-        ) {
-          model.eval();
-          let valLoss = 0;
+      }
+      if (
+        valLoader &&
+        options.valEvery > 0 &&
+        step > 0 &&
+        step % options.valEvery === 0
+      ) {
+        model.eval();
+        let valLoss = 0;
+        options.tape.noGrad(() => {
           for (let i = 0; i < options.valBatches; i++) {
             const { inputs: vInputs, targets: vTargets } = valLoader.nextBatch();
-            options.tape.clear();
             const vLogits = model.forward(vInputs);
             const vFlatLogits = vLogits.view([
               options.batchSize * options.contextLength,
@@ -319,43 +335,44 @@ export const runTraining = (
             const vLoss = crossEntropy(vFlatLogits, vFlatTargets);
             valLoss += vLoss.data[0];
           }
-          valLoss /= Math.max(1, options.valBatches);
-          const valPpl = safePerplexity(valLoss);
-          console.log(
-            `[val] step=${step} loss=${valLoss.toFixed(4)} ppl=${valPpl.toFixed(2)}`
-          );
-          if (bestValLoss === null || valLoss < bestValLoss) {
-            bestValLoss = valLoss;
-            bestValStep = step;
-            saveModelCheckpoint(
-              options.bestCheckpointPath,
-              model,
-              tokenizer.getState(),
-              buildTrainerState(nextStep)
-            );
-            console.log(
-              `[val] best checkpoint saved step=${step} loss=${valLoss.toFixed(4)} path=${options.bestCheckpointPath}`
-            );
-          }
-          model.train();
-        }
-        if (
-          !options.overfit &&
-          options.sampleEvery > 0 &&
-          step % options.sampleEvery === 0
-        ) {
-          const sample = greedySample(
+        });
+        valLoss /= Math.max(1, options.valBatches);
+        const valPpl = safePerplexity(valLoss);
+        console.log(
+          `[val] step=${step} loss=${valLoss.toFixed(4)} ppl=${valPpl.toFixed(2)}`
+        );
+        if (bestValLoss === null || valLoss < bestValLoss) {
+          bestValLoss = valLoss;
+          bestValStep = step;
+          saveModelCheckpoint(
+            options.bestCheckpointPath,
             model,
-            tokenizer,
-            options.prompt,
-            options.maxNewTokens,
-            options.contextLength,
-            options.vocabSize,
-            true
+            tokenizer.getState(),
+            buildTrainerState(nextStep)
           );
-          console.log("[infer] sample:");
-          console.log(sample);
+          console.log(
+            `[val] best checkpoint saved step=${step} loss=${valLoss.toFixed(4)} path=${options.bestCheckpointPath}`
+          );
         }
+        model.train();
+      }
+      if (
+        !options.overfit &&
+        options.sampleEvery > 0 &&
+        step > 0 &&
+        step % options.sampleEvery === 0
+      ) {
+        const sample = greedySample(
+          model,
+          tokenizer,
+          options.prompt,
+          options.maxNewTokens,
+          options.contextLength,
+          options.vocabSize,
+          true
+        );
+        console.log("[infer] sample:");
+        console.log(sample);
       }
       if (options.saveEvery > 0 && step > 0 && step % options.saveEvery === 0) {
         saveModelCheckpoint(
@@ -369,7 +386,7 @@ export const runTraining = (
     }
   } finally {
     trainLoader.close();
-    valLoader.close();
+    valLoader?.close();
   }
 
   console.log("[train] done, saving checkpoint");

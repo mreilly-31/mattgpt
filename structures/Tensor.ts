@@ -7,17 +7,33 @@ type TapeNode = {
 };
 
 const MATMUL_PROFILE = process.env.PROFILE_MATMUL === "1";
-const USE_WASM_MATMUL = process.env.WASM_MATMUL !== "0";
-const USE_WASM_LAYERNORM = process.env.WASM_LAYERNORM !== "0";
-const USE_WASM_LINEAR = process.env.WASM_LINEAR !== "0";
+const useWasmMatmul = () => process.env.WASM_MATMUL !== "0";
+const useWasmLayerNorm = () => process.env.WASM_LAYERNORM !== "0";
+const useWasmLinear = () => process.env.WASM_LINEAR !== "0";
 let matmulCalls = 0;
 let matmulTimeMs = 0;
 const MATMUL_LOG_EVERY = 200;
 
 export class Tape {
   private nodes: TapeNode[] = [];
+  private enabled = true;
+
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  noGrad<T>(fn: () => T): T {
+    const prev = this.enabled;
+    this.enabled = false;
+    try {
+      return fn();
+    } finally {
+      this.enabled = prev;
+    }
+  }
 
   add(node: TapeNode): void {
+    if (!this.enabled) return;
     this.nodes.push(node);
   }
 
@@ -272,6 +288,86 @@ export class Tensor {
     const tape = resolveTape(this, other);
     const requiresGrad = this.requiresGrad || other.requiresGrad;
     const out = new Tensor(outShape, { requiresGrad, tape });
+
+    const sameShape =
+      this.shape.length === other.shape.length &&
+      this.shape.every((dim, idx) => dim === other.shape[idx]);
+    if (sameShape && isContiguous(this) && isContiguous(other)) {
+      const aData = this.data;
+      const bData = other.data;
+      const outData = out.data;
+      for (let i = 0; i < out.size; i++) {
+        outData[i] = aData[i] + bData[i];
+      }
+      if (requiresGrad && tape) {
+        tape.add({
+          backward: () => {
+            const outGrad = out.grad;
+            if (this.requiresGrad) {
+              const aGrad = this.grad;
+              for (let i = 0; i < out.size; i++) {
+                aGrad[i] += outGrad[i];
+              }
+            }
+            if (other.requiresGrad) {
+              const bGrad = other.grad;
+              for (let i = 0; i < out.size; i++) {
+                bGrad[i] += outGrad[i];
+              }
+            }
+          }
+        });
+      }
+      return out;
+    }
+
+    // Fast path for [B, ..., D] + [1, ..., D] (e.g. tokenEmb + posEmb)
+    if (
+      isContiguous(this) &&
+      isContiguous(other) &&
+      this.size === out.size &&
+      other.size > 0 &&
+      out.size % other.size === 0 &&
+      this.shape.length === other.shape.length &&
+      other.shape[0] === 1 &&
+      this.shape.slice(1).every((dim, idx) => dim === other.shape[idx + 1])
+    ) {
+      const innerSize = other.size;
+      const batches = out.size / innerSize;
+      const aData = this.data;
+      const bData = other.data;
+      const outData = out.data;
+      for (let b = 0; b < batches; b++) {
+        const base = b * innerSize;
+        for (let j = 0; j < innerSize; j++) {
+          outData[base + j] = aData[base + j] + bData[j];
+        }
+      }
+      if (requiresGrad && tape) {
+        tape.add({
+          backward: () => {
+            const outGrad = out.grad;
+            if (this.requiresGrad) {
+              const aGrad = this.grad;
+              for (let i = 0; i < out.size; i++) {
+                aGrad[i] += outGrad[i];
+              }
+            }
+            if (other.requiresGrad) {
+              const bGrad = other.grad;
+              for (let b = 0; b < batches; b++) {
+                const base = b * innerSize;
+                for (let j = 0; j < innerSize; j++) {
+                  bGrad[j] += outGrad[base + j];
+                }
+              }
+            }
+          }
+        });
+      }
+      return out;
+    }
+
     const outStrides = out.strides;
     for (let i = 0; i < out.size; i++) {
       const coords = unflattenIndex(i, outShape, outStrides);
@@ -306,6 +402,39 @@ export class Tensor {
     const tape = resolveTape(this, other);
     const requiresGrad = this.requiresGrad || other.requiresGrad;
     const out = new Tensor(outShape, { requiresGrad, tape });
+
+    const sameShape =
+      this.shape.length === other.shape.length &&
+      this.shape.every((dim, idx) => dim === other.shape[idx]);
+    if (sameShape && isContiguous(this) && isContiguous(other)) {
+      const aData = this.data;
+      const bData = other.data;
+      const outData = out.data;
+      for (let i = 0; i < out.size; i++) {
+        outData[i] = aData[i] * bData[i];
+      }
+      if (requiresGrad && tape) {
+        tape.add({
+          backward: () => {
+            const outGrad = out.grad;
+            if (this.requiresGrad) {
+              const aGrad = this.grad;
+              for (let i = 0; i < out.size; i++) {
+                aGrad[i] += bData[i] * outGrad[i];
+              }
+            }
+            if (other.requiresGrad) {
+              const bGrad = other.grad;
+              for (let i = 0; i < out.size; i++) {
+                bGrad[i] += aData[i] * outGrad[i];
+              }
+            }
+          }
+        });
+      }
+      return out;
+    }
+
     const outStrides = out.strides;
     for (let i = 0; i < out.size; i++) {
       const coords = unflattenIndex(i, outShape, outStrides);
@@ -333,8 +462,28 @@ export class Tensor {
   }
 
   mulScalar(value: number): Tensor {
-    const scalar = Tensor.scalar(value, false, this.tape);
-    return this.mul(scalar);
+    const tape = resolveTape(this);
+    const out = new Tensor(this.shape, {
+      requiresGrad: this.requiresGrad,
+      tape
+    });
+    const inData = this.data;
+    const outData = out.data;
+    for (let i = 0; i < this.size; i++) {
+      outData[i] = inData[i] * value;
+    }
+    if (this.requiresGrad && tape) {
+      tape.add({
+        backward: () => {
+          const inGrad = this.grad;
+          const outGrad = out.grad;
+          for (let i = 0; i < out.size; i++) {
+            inGrad[i] += outGrad[i] * value;
+          }
+        }
+      });
+    }
+    return out;
   }
 
   divScalar(value: number): Tensor {
@@ -387,7 +536,8 @@ export class Tensor {
   matmulBiasAct(
     other: Tensor,
     bias: Tensor,
-    activation: "none" | "relu" | "tanh" | "gelu" = "none"
+    activation: "none" | "relu" | "tanh" | "gelu" = "none",
+    dropoutP = 0
   ): Tensor {
     if (this.shape.length !== 2 || other.shape.length !== 2) {
       throw new Error("matmulBiasAct requires 2D tensors");
@@ -404,7 +554,7 @@ export class Tensor {
     const activationCode =
       activation === "relu" ? 1 : activation === "gelu" ? 2 : 0;
     const canUseWasm =
-      USE_WASM_LINEAR &&
+      useWasmLinear() &&
       activation !== "tanh" &&
       isContiguous(this) &&
       isContiguous(other) &&
@@ -419,6 +569,11 @@ export class Tensor {
       const requiresGrad =
         this.requiresGrad || other.requiresGrad || bias.requiresGrad;
       const out = new Tensor([m, n], { requiresGrad, tape });
+      const needPre =
+        requiresGrad && Boolean(tape?.isEnabled()) && activationCode !== 0;
+      const preData = needPre ? new Float32Array(m * n) : null;
+      const dropoutSeed =
+        dropoutP > 0 ? (((Math.random() * 0xffffffff) >>> 0) || 0x6d2b79f5) : 0;
       wasm.matmulBiasAct(
         this.data,
         other.data,
@@ -427,7 +582,10 @@ export class Tensor {
         m,
         k,
         n,
-        activationCode
+        activationCode,
+        preData,
+        dropoutSeed,
+        dropoutP
       );
       if (requiresGrad && tape) {
         tape.add({
@@ -446,7 +604,10 @@ export class Tensor {
               activationCode,
               this.requiresGrad,
               other.requiresGrad,
-              bias.requiresGrad
+              bias.requiresGrad,
+              preData,
+              dropoutSeed,
+              dropoutP
             );
           }
         });
@@ -676,7 +837,7 @@ export class Tensor {
       const outData = out.data;
       const gammaData = gamma?.data ?? null;
       const betaData = beta?.data ?? null;
-      if (USE_WASM_LAYERNORM) {
+      if (useWasmLayerNorm()) {
         const wasm = WasmMatmul.get();
         if (!wasm) {
           throw new Error("WASM layerNorm requested but not initialized.");
@@ -1040,9 +1201,10 @@ export class Tensor {
             coords[idx] = baseCoords[cursor++];
           }
         }
-        const index = flattenIndex(coords, this.strides);
-        const expVal = Math.exp(this.data[index] - maxVal);
-        out.data[index] = expVal;
+        const srcIndex = flattenIndex(coords, this.strides);
+        const outIndex = flattenIndex(coords, out.strides);
+        const expVal = Math.exp(this.data[srcIndex] - maxVal);
+        out.data[outIndex] = expVal;
         sumExp += expVal;
       }
 
@@ -1056,8 +1218,8 @@ export class Tensor {
             coords[idx] = baseCoords[cursor++];
           }
         }
-        const index = flattenIndex(coords, this.strides);
-        out.data[index] /= sumExp;
+        const outIndex = flattenIndex(coords, out.strides);
+        out.data[outIndex] /= sumExp;
       }
     }
 
@@ -1077,8 +1239,8 @@ export class Tensor {
                   coords[idx] = baseCoords[cursor++];
                 }
               }
-              const index = flattenIndex(coords, this.strides);
-              dot += out.grad[index] * out.data[index];
+              const outIndex = flattenIndex(coords, out.strides);
+              dot += out.grad[outIndex] * out.data[outIndex];
             }
             for (let axisVal = 0; axisVal < axisSize; axisVal++) {
               const coords = new Array(this.shape.length);
@@ -1090,8 +1252,10 @@ export class Tensor {
                   coords[idx] = baseCoords[cursor++];
                 }
               }
-              const index = flattenIndex(coords, this.strides);
-              this.grad[index] += out.data[index] * (out.grad[index] - dot);
+              const srcIndex = flattenIndex(coords, this.strides);
+              const outIndex = flattenIndex(coords, out.strides);
+              this.grad[srcIndex] +=
+                out.data[outIndex] * (out.grad[outIndex] - dot);
             }
           }
         }
@@ -1210,8 +1374,9 @@ export class Tensor {
             coords[idx] = baseCoords[cursor++];
           }
         }
-        const index = flattenIndex(coords, this.strides);
-        out.data[index] = this.data[index] - logSumExp;
+        const srcIndex = flattenIndex(coords, this.strides);
+        const outIndex = flattenIndex(coords, out.strides);
+        out.data[outIndex] = this.data[srcIndex] - logSumExp;
       }
     }
 
@@ -1231,8 +1396,8 @@ export class Tensor {
                   coords[idx] = baseCoords[cursor++];
                 }
               }
-              const index = flattenIndex(coords, this.strides);
-              sumGrad += out.grad[index];
+              const outIndex = flattenIndex(coords, out.strides);
+              sumGrad += out.grad[outIndex];
             }
             for (let axisVal = 0; axisVal < axisSize; axisVal++) {
               const coords = new Array(this.shape.length);
@@ -1244,9 +1409,10 @@ export class Tensor {
                   coords[idx] = baseCoords[cursor++];
                 }
               }
-              const index = flattenIndex(coords, this.strides);
-              const softmaxVal = Math.exp(out.data[index]);
-              this.grad[index] += out.grad[index] - softmaxVal * sumGrad;
+              const srcIndex = flattenIndex(coords, this.strides);
+              const outIndex = flattenIndex(coords, out.strides);
+              const softmaxVal = Math.exp(out.data[outIndex]);
+              this.grad[srcIndex] += out.grad[outIndex] - softmaxVal * sumGrad;
             }
           }
         }
@@ -1299,7 +1465,7 @@ export class Tensor {
     const outStrideN = out.strides[out.strides.length - 1];
 
     const canUseWasm =
-      USE_WASM_MATMUL &&
+      useWasmMatmul() &&
       batchShape.length === 0 &&
       isContiguous(this) &&
       isContiguous(other) &&
@@ -1375,7 +1541,9 @@ export class Tensor {
               other.grad,
               m,
               k,
-              n
+              n,
+              this.requiresGrad,
+              other.requiresGrad
             );
             return;
           }
@@ -1539,6 +1707,45 @@ export class Tensor {
       }
       return normalized;
     };
+
+    // Fast path for embedding table lookup: 2D contiguous tensor gathered on axis 0
+    if (
+      axis === 0 &&
+      this.shape.length === 2 &&
+      isContiguous(this) &&
+      isContiguous(indices)
+    ) {
+      const embedDim = this.shape[1];
+      const numIndices = indices.size;
+      const resolvedIndices = new Int32Array(numIndices);
+      const srcData = this.data;
+      const outData = out.data;
+      for (let i = 0; i < numIndices; i++) {
+        const row = normalizeIndex(indices.data[i]);
+        resolvedIndices[i] = row;
+        const srcBase = row * embedDim;
+        const dstBase = i * embedDim;
+        for (let d = 0; d < embedDim; d++) {
+          outData[dstBase + d] = srcData[srcBase + d];
+        }
+      }
+      if (this.requiresGrad && tape) {
+        tape.add({
+          backward: () => {
+            const srcGrad = this.grad;
+            const outGrad = out.grad;
+            for (let i = 0; i < numIndices; i++) {
+              const srcBase = resolvedIndices[i] * embedDim;
+              const dstBase = i * embedDim;
+              for (let d = 0; d < embedDim; d++) {
+                srcGrad[srcBase + d] += outGrad[dstBase + d];
+              }
+            }
+          }
+        });
+      }
+      return out;
+    }
 
     const writeValue = (srcIndex: number, dstIndex: number) => {
       out.data[dstIndex] = this.data[srcIndex];
@@ -1711,10 +1918,12 @@ export class Tensor {
     if (this.shape.length < 2) {
       throw new Error("transpose requires at least two dimensions");
     }
+    const axis0 = normalizeAxis(dim0, this.shape.length);
+    const axis1 = normalizeAxis(dim1, this.shape.length);
     const order = this.shape.map((_, idx) => idx);
-    const tmp = order[dim0];
-    order[dim0] = order[dim1];
-    order[dim1] = tmp;
+    const tmp = order[axis0];
+    order[axis0] = order[axis1];
+    order[axis1] = tmp;
     return this.permute(order);
   }
 

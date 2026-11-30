@@ -13,6 +13,9 @@ interface MultiHeadAttentionConfig {
   num_heads: number;
   training: boolean;
   tape?: Tape;
+  weightStd?: number;
+  residProjStd?: number;
+  zeroBias?: boolean;
 }
 
 export type MultiHeadAttentionCache = {
@@ -55,10 +58,21 @@ export class MultiHeadAttention extends ModelComponent{
     }
     this.head_dim = Math.trunc(params.dims_out / params.num_heads);
     const tape = params.tape;
-    this.W_query = new Linear(this.dims_in, this.dims_out, true, tape);
-    this.W_key = new Linear(this.dims_in, this.dims_out, true, tape);
-    this.W_value = new Linear(this.dims_in, this.dims_out, true, tape);
-    this.out_proj = new Linear(this.dims_out, this.dims_out, true, tape);
+    const baseInit =
+      params.weightStd !== undefined || params.zeroBias !== undefined
+        ? { weightStd: params.weightStd, zeroBias: params.zeroBias }
+        : undefined;
+    const projInit =
+      params.residProjStd !== undefined || params.zeroBias !== undefined
+        ? {
+            weightStd: params.residProjStd ?? params.weightStd,
+            zeroBias: params.zeroBias
+          }
+        : baseInit;
+    this.W_query = new Linear(this.dims_in, this.dims_out, true, tape, baseInit);
+    this.W_key = new Linear(this.dims_in, this.dims_out, true, tape, baseInit);
+    this.W_value = new Linear(this.dims_in, this.dims_out, true, tape, baseInit);
+    this.out_proj = new Linear(this.dims_out, this.dims_out, true, tape, projInit);
     this.mask = triu(ones([this.context_length, this.context_length], false), 1, false);
   }
 
@@ -150,19 +164,10 @@ export class MultiHeadAttention extends ModelComponent{
         if (!wasm) {
           throw new Error("WASM attention requested but not initialized.");
         }
-        const maskData =
-          dropoutActive
-            ? (() => {
-                const keepProb = 1 - this.dropout.p;
-                const scale = 1 / keepProb;
-                const size = b * this.num_heads * num_tokens * num_tokens;
-                const mask = new Float32Array(size);
-                for (let idx = 0; idx < size; idx++) {
-                  mask[idx] = Math.random() < keepProb ? scale : 0;
-                }
-                return mask;
-              })()
-            : null;
+        const dropoutP = dropoutActive ? this.dropout.p : 0;
+        const dropoutSeed = dropoutActive
+          ? ((Math.random() * 0xffffffff) >>> 0) || 1
+          : 0;
         const tape = (() => {
           const t = queries.tape ?? keys.tape ?? values.tape;
           if (queries.tape && t && queries.tape !== t) {
@@ -186,12 +191,14 @@ export class MultiHeadAttention extends ModelComponent{
           q.data,
           newKeys.data,
           newValues.data,
-          maskData,
+          null,
           out.data,
           b,
           num_tokens,
           this.num_heads,
-          this.head_dim
+          this.head_dim,
+          dropoutSeed,
+          dropoutP
         );
         if (requiresGrad && tape) {
           tape.add({
@@ -200,7 +207,7 @@ export class MultiHeadAttention extends ModelComponent{
                 q.data,
                 newKeys.data,
                 newValues.data,
-                maskData,
+                null,
                 out.grad,
                 q.grad,
                 newKeys.grad,
@@ -211,7 +218,9 @@ export class MultiHeadAttention extends ModelComponent{
                 this.head_dim,
                 queries.requiresGrad,
                 keys.requiresGrad,
-                values.requiresGrad
+                values.requiresGrad,
+                dropoutSeed,
+                dropoutP
               );
             }
           });

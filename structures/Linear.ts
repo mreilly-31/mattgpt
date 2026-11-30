@@ -17,7 +17,12 @@
  */
 import { ModelComponent } from "./ModelComponent";
 import { Tape, Tensor } from "./Tensor";
-import { initBias, initWeights } from "../matt-torch";
+import { initBias, initWeights, randomNormal } from "../matt-torch";
+
+export type LinearInitOptions = {
+  weightStd?: number;
+  zeroBias?: boolean;
+};
 
 export class Linear extends ModelComponent {
   in_features: number;
@@ -29,7 +34,8 @@ export class Linear extends ModelComponent {
     in_features: number,
     out_features: number,
     bias = true,
-    tape?: Tape
+    tape?: Tape,
+    init?: LinearInitOptions
   ) {
     super();
     if (in_features <= 0 || out_features <= 0) {
@@ -37,13 +43,29 @@ export class Linear extends ModelComponent {
     }
     this.in_features = in_features;
     this.out_features = out_features;
-    this.weights = initWeights(in_features, out_features, tape);
-    this.bias = bias ? initBias(in_features, out_features, tape) : null;
+    if (init?.weightStd !== undefined) {
+      const size = in_features * out_features;
+      const data = new Float32Array(size);
+      for (let i = 0; i < size; i++) {
+        data[i] = randomNormal() * init.weightStd;
+      }
+      this.weights = Tensor.fromArray([in_features, out_features], data, true, tape);
+    } else {
+      this.weights = initWeights(in_features, out_features, tape);
+    }
+    if (bias) {
+      this.bias = init?.zeroBias
+        ? Tensor.zeros([out_features], true, tape)
+        : initBias(in_features, out_features, tape);
+    } else {
+      this.bias = null;
+    }
   }
 
   forward(
     x: Tensor,
-    activation: "none" | "relu" | "tanh" | "gelu" = "none"
+    activation: "none" | "relu" | "tanh" | "gelu" = "none",
+    dropoutP = 0
   ): Tensor {
     if (x.shape.length < 2) {
       throw new Error("Linear.forward expects at least a 2D input tensor");
@@ -58,7 +80,7 @@ export class Linear extends ModelComponent {
     const batchSize = x.size / inDim;
     const flat = x.view([batchSize, inDim]);
     let out = this.bias
-      ? flat.matmulBiasAct(this.weights, this.bias, activation)
+      ? flat.matmulBiasAct(this.weights, this.bias, activation, dropoutP)
       : flat.matmul(this.weights);
 
     if (!this.bias) {

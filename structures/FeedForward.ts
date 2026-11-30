@@ -15,11 +15,23 @@ export class FeedForward extends ModelComponent {
     outFeatures = inFeatures,
     dropout = 0,
     activation: "relu" | "tanh" | "gelu" = "gelu",
-    tape?: Tape
+    tape?: Tape,
+    init?: { weightStd?: number; residProjStd?: number; zeroBias?: boolean }
   ) {
     super();
-    this.fc1 = new Linear(inFeatures, hiddenFeatures, true, tape);
-    this.fc2 = new Linear(hiddenFeatures, outFeatures, true, tape);
+    const fc1Init =
+      init && (init.weightStd !== undefined || init.zeroBias !== undefined)
+        ? { weightStd: init.weightStd, zeroBias: init.zeroBias }
+        : undefined;
+    const fc2Init =
+      init && (init.residProjStd !== undefined || init.weightStd !== undefined || init.zeroBias !== undefined)
+        ? {
+            weightStd: init.residProjStd ?? init.weightStd,
+            zeroBias: init.zeroBias
+          }
+        : undefined;
+    this.fc1 = new Linear(inFeatures, hiddenFeatures, true, tape, fc1Init);
+    this.fc2 = new Linear(hiddenFeatures, outFeatures, true, tape, fc2Init);
     this.activation = activation;
     if (dropout > 0) {
       this.dropout = new Dropout(dropout);
@@ -27,8 +39,18 @@ export class FeedForward extends ModelComponent {
   }
 
   forward(input: Tensor): Tensor {
-    let out = this.fc1.forward(input, this.activation);
-    if (this.dropout) {
+    const canFuseWasmDropout =
+      Boolean(this.dropout) &&
+      this.training &&
+      this.dropout!.p > 0 &&
+      this.activation !== "tanh" &&
+      process.env.WASM_LINEAR !== "0";
+    let out = this.fc1.forward(
+      input,
+      this.activation,
+      canFuseWasmDropout ? this.dropout!.p : 0
+    );
+    if (this.dropout && !canFuseWasmDropout) {
       out = this.dropout.forward(out);
     }
     return this.fc2.forward(out);

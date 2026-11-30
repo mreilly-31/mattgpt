@@ -12,6 +12,7 @@ export type TransformerBlockConfig = {
   numHeads: number;
   contextLength: number;
   dropout: number;
+  numLayers?: number;
   tape?: Tape;
 };
 
@@ -27,6 +28,8 @@ export class TransformerBlock extends ModelComponent {
 
   constructor(config: TransformerBlockConfig) {
     super();
+    const weightStd = 0.02;
+    const residProjStd = 0.02 / Math.sqrt(2 * Math.max(1, config.numLayers ?? 1));
     this.ln1 = new LayerNorm(config.embedDim, 1e-5, config.tape);
     this.ln2 = new LayerNorm(config.embedDim, 1e-5, config.tape);
     this.attn = new MultiHeadAttention({
@@ -36,7 +39,10 @@ export class TransformerBlock extends ModelComponent {
       dropout: config.dropout,
       num_heads: config.numHeads,
       training: true,
-      tape: config.tape
+      tape: config.tape,
+      weightStd,
+      residProjStd,
+      zeroBias: true
     });
     this.mlp = new FeedForward(
       config.embedDim,
@@ -44,7 +50,8 @@ export class TransformerBlock extends ModelComponent {
       config.embedDim,
       config.dropout,
       "gelu",
-      config.tape
+      config.tape,
+      { weightStd, residProjStd, zeroBias: true }
     );
   }
 

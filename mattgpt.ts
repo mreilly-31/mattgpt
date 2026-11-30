@@ -17,7 +17,9 @@ import { loadModelCheckpoint } from "./data/checkpoints";
 import { runInference } from "./data/infer";
 import { readTextFile } from "./data/readTextFile";
 import { runTraining } from "./data/train";
+import { ByteTokenizer } from "./tokenizers/ByteTokenizer";
 import { TikTokenizer } from "./tokenizers/TikTokenizer";
+import type { Tokenizer, TokenizerState } from "./tokenizers/Tokenizer";
 import { AdamW, MattGPT, Tape } from "./structures";
 import { WasmMatmul } from "./structures/WasmMatmul";
 
@@ -89,88 +91,129 @@ if (
   console.log(`[setup] wasm enabled: ${enabled.join(", ")}`);
 }
 
-const dataFileStat = fs.statSync(dataPath);
-const dataFileSize = dataFileStat.size;
-const dataFileMtimeMs = Math.trunc(dataFileStat.mtimeMs);
-const dataLimitBytes =
-  dataMaxBytes && dataMaxBytes > 0
-    ? Math.min(dataMaxBytes, dataFileSize)
-    : dataFileSize;
-const dataPreviewBytes = Math.min(1_000_000, dataLimitBytes);
-if (dataLimitBytes !== dataFileSize) {
-  console.log(`[setup] data capped at ${dataLimitBytes} bytes`);
-}
-
 const tokenizerPath = `checkpoints/${datasetStem}.tokenizer.json`;
-let tokenizer: TikTokenizer;
-if (fs.existsSync(tokenizerPath)) {
-  console.log("[tokenizer] loading saved tokenizer");
-  const saved = JSON.parse(fs.readFileSync(tokenizerPath, "utf8"));
-  tokenizer = TikTokenizer.fromState(saved);
-} else {
-  console.log(`[tokenizer] using tiktoken ${config.tokenizer.encoding}`);
-  tokenizer = new TikTokenizer(config.tokenizer.encoding);
-  fs.mkdirSync("checkpoints", { recursive: true });
-  fs.writeFileSync(tokenizerPath, JSON.stringify(tokenizer.getState()));
-}
+const tokenizerType = config.tokenizer.type ?? "tiktoken";
+const tokenizerKey =
+  tokenizerType === "byte" ? "byte" : `tiktoken:${config.tokenizer.encoding}`;
+const buildTokenizer = (): Tokenizer =>
+  tokenizerType === "byte"
+    ? new ByteTokenizer()
+    : new TikTokenizer(config.tokenizer.encoding);
+const loadTokenizerState = (saved: TokenizerState): Tokenizer | null => {
+  if (saved?.type === "byte" && tokenizerType === "byte") {
+    return ByteTokenizer.fromState(saved);
+  }
+  if (
+    saved?.type === "tiktoken" &&
+    tokenizerType === "tiktoken" &&
+    saved.encoding === config.tokenizer.encoding
+  ) {
+    return TikTokenizer.fromState(saved);
+  }
+  return null;
+};
 
-if (debugTokenizer) {
-  console.log("[setup] loading dataset preview");
-  const datasetText = readTextFile(dataPath, dataPreviewBytes);
-  tokenizer.debug(datasetText);
+let tokenizer: Tokenizer;
+if (fs.existsSync(tokenizerPath)) {
+  const saved = JSON.parse(
+    fs.readFileSync(tokenizerPath, "utf8")
+  ) as TokenizerState;
+  const restored = loadTokenizerState(saved);
+  if (restored) {
+    console.log(`[tokenizer] loading saved tokenizer (${tokenizerKey})`);
+    tokenizer = restored;
+  } else {
+    console.log(`[tokenizer] tokenizer config changed, using ${tokenizerKey}`);
+    tokenizer = buildTokenizer();
+    if (!inferMode) {
+      fs.mkdirSync("checkpoints", { recursive: true });
+      fs.writeFileSync(tokenizerPath, JSON.stringify(tokenizer.getState()));
+    }
+  }
+} else {
+  console.log(`[tokenizer] using ${tokenizerKey}`);
+  tokenizer = buildTokenizer();
+  if (!inferMode) {
+    fs.mkdirSync("checkpoints", { recursive: true });
+    fs.writeFileSync(tokenizerPath, JSON.stringify(tokenizer.getState()));
+  }
 }
 
 const vocabSize = tokenizer.vocabSize();
 if (!Number.isFinite(vocabSize) || vocabSize <= 0) {
   throw new Error(`Tokenizer vocabSize is invalid: ${vocabSize}`);
 }
+
 const encodedPath = `checkpoints/${datasetStem}.tokens.bin`;
 const encodedMetaPath = `checkpoints/${datasetStem}.tokens.meta.json`;
-const shouldRebuildTokens = (): boolean => {
-  if (!fs.existsSync(encodedPath) || !fs.existsSync(encodedMetaPath)) {
-    return true;
+let tokenCount = 0;
+
+if (!inferMode) {
+  const dataFileStat = fs.statSync(dataPath);
+  const dataFileSize = dataFileStat.size;
+  const dataFileMtimeMs = Math.trunc(dataFileStat.mtimeMs);
+  const dataLimitBytes =
+    dataMaxBytes && dataMaxBytes > 0
+      ? Math.min(dataMaxBytes, dataFileSize)
+      : dataFileSize;
+  const dataPreviewBytes = Math.min(1_000_000, dataLimitBytes);
+  if (dataLimitBytes !== dataFileSize) {
+    console.log(`[setup] data capped at ${dataLimitBytes} bytes`);
   }
-  try {
-    const meta = JSON.parse(fs.readFileSync(encodedMetaPath, "utf8"));
-    return (
-      meta?.encoding !== config.tokenizer.encoding ||
-      meta?.vocabSize !== vocabSize ||
-      meta?.dataLimitBytes !== dataLimitBytes ||
-      meta?.sourceFileSize !== dataFileSize ||
-      meta?.sourceFileMtimeMs !== dataFileMtimeMs
+
+  if (debugTokenizer) {
+    console.log("[setup] loading dataset preview");
+    const datasetText = readTextFile(dataPath, dataPreviewBytes);
+    tokenizer.debug(datasetText);
+  }
+
+  const shouldRebuildTokens = (): boolean => {
+    if (!fs.existsSync(encodedPath) || !fs.existsSync(encodedMetaPath)) {
+      return true;
+    }
+    try {
+      const meta = JSON.parse(fs.readFileSync(encodedMetaPath, "utf8"));
+      return (
+        meta?.tokenizerKey !== tokenizerKey ||
+        meta?.vocabSize !== vocabSize ||
+        meta?.dataLimitBytes !== dataLimitBytes ||
+        meta?.sourceFileSize !== dataFileSize ||
+        meta?.sourceFileMtimeMs !== dataFileMtimeMs
+      );
+    } catch {
+      return true;
+    }
+  };
+  if (shouldRebuildTokens()) {
+    console.log(`[tokenizer] encoding dataset with ${tokenizerKey} (streaming)`);
+    fs.mkdirSync("checkpoints", { recursive: true });
+    const encoded = encodeTextFileToTokenFile({
+      inputPath: dataPath,
+      outputPath: encodedPath,
+      tokenizer,
+      maxBytes: dataLimitBytes
+    });
+    fs.writeFileSync(
+      encodedMetaPath,
+      JSON.stringify({
+        tokenizerKey,
+        encoding: config.tokenizer.encoding,
+        vocabSize,
+        tokenCount: encoded.tokenCount,
+        dataLimitBytes,
+        sourceFileSize: dataFileSize,
+        sourceFileMtimeMs: dataFileMtimeMs,
+        encodedBytesRead: encoded.bytesRead
+      })
     );
-  } catch {
-    return true;
+    console.log(`[tokenizer] encoded tokens=${encoded.tokenCount}`);
+  } else {
+    console.log("[tokenizer] loading encoded tokens");
   }
-};
-if (shouldRebuildTokens()) {
-  console.log("[tokenizer] encoding dataset with tiktoken (streaming)");
-  fs.mkdirSync("checkpoints", { recursive: true });
-  const encoded = encodeTextFileToTokenFile({
-    inputPath: dataPath,
-    outputPath: encodedPath,
-    tokenizer,
-    maxBytes: dataLimitBytes
-  });
-  fs.writeFileSync(
-    encodedMetaPath,
-    JSON.stringify({
-      encoding: config.tokenizer.encoding,
-      vocabSize,
-      tokenCount: encoded.tokenCount,
-      dataLimitBytes,
-      sourceFileSize: dataFileSize,
-      sourceFileMtimeMs: dataFileMtimeMs,
-      encodedBytesRead: encoded.bytesRead
-    })
-  );
-  console.log(`[tokenizer] encoded tokens=${encoded.tokenCount}`);
-} else {
-  console.log("[tokenizer] loading encoded tokens");
+  const tokenFileSize = fs.statSync(encodedPath).size;
+  tokenCount = Math.floor(tokenFileSize / 4);
+  console.log(`[tokenizer] token_count=${tokenCount}`);
 }
-const tokenFileSize = fs.statSync(encodedPath).size;
-const tokenCount = Math.floor(tokenFileSize / 4);
-console.log(`[tokenizer] token_count=${tokenCount}`);
 
 const tape = new Tape();
 const modelConfig = {
@@ -197,6 +240,7 @@ let trainerState: TrainerCheckpointState | null = null;
 try {
   const loaded = loadModelCheckpoint(checkpointLoadPath, modelConfig, tape, {
     requireMatch: inferMode,
+    ignoreDropout: inferMode,
   });
   if (loaded) {
     model = loaded.model;
@@ -264,16 +308,16 @@ if (trainerState && !inferMode) {
   if (process.env.GRAD_CLIP_NORM === undefined) {
     gradClipNorm = trainerState.gradClipNorm ?? gradClipNorm;
   }
+  startStep = Math.max(0, trainerState.globalStep ?? 0);
+  tokensSeen = Math.max(0, trainerState.tokensSeen ?? 0);
+  bestValLoss = trainerState.bestValLoss ?? null;
+  bestValStep = trainerState.bestValStep ?? null;
   if (trainerState.optimizer) {
     try {
       optimizer.loadState(trainerState.optimizer, model.parameters());
       console.log(
         `[setup] restored optimizer state step=${trainerState.globalStep}`
       );
-      startStep = Math.max(0, trainerState.globalStep ?? 0);
-      tokensSeen = Math.max(0, trainerState.tokensSeen ?? 0);
-      bestValLoss = trainerState.bestValLoss ?? null;
-      bestValStep = trainerState.bestValStep ?? null;
       if (optimizer.stepNum() !== startStep) {
         console.warn(
           `[setup] optimizer step (${optimizer.stepNum()}) does not match global step (${startStep}); resume may not be exact`
@@ -286,6 +330,10 @@ if (trainerState && !inferMode) {
         }`
       );
     }
+  } else if (startStep > 0) {
+    console.log(
+      `[setup] restored trainer progress step=${startStep} tokens_seen=${tokensSeen} (without optimizer moments)`
+    );
   }
   if (trainerState.scheduler) {
     lrBase = trainerState.scheduler.baseLr;

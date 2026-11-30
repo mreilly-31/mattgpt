@@ -22,7 +22,9 @@ type WasmExports = {
     bGradPtr: number,
     m: number,
     k: number,
-    n: number
+    n: number,
+    needAGrad: number,
+    needBGrad: number
   ) => void;
   layernorm_f32: (
     aPtr: number,
@@ -63,33 +65,41 @@ type WasmExports = {
     targetsPtr: number,
     logitsGradPtr: number,
     rows: number,
-    cols: number
+    cols: number,
+    upstream: number
   ) => void;
   matmul_bias_act_f32: (
     aPtr: number,
     bPtr: number,
     biasPtr: number,
     outPtr: number,
+    preOutPtr: number,
     m: number,
     k: number,
     n: number,
-    activation: number
+    activation: number,
+    dropoutSeed: number,
+    dropoutP: number
   ) => void;
   matmul_bias_act_backward_f32: (
     aPtr: number,
     bPtr: number,
     biasPtr: number,
+    prePtr: number,
     outGradPtr: number,
     aGradPtr: number,
     bGradPtr: number,
     biasGradPtr: number,
+    dzScratchPtr: number,
     m: number,
     k: number,
     n: number,
     activation: number,
     needAGrad: number,
     needBGrad: number,
-    needBiasGrad: number
+    needBiasGrad: number,
+    dropoutSeed: number,
+    dropoutP: number
   ) => void;
   attention_fwd_f32: (
     qPtr: number,
@@ -97,11 +107,14 @@ type WasmExports = {
     vPtr: number,
     maskPtr: number,
     outPtr: number,
+    scratchPtr: number,
     batch: number,
     tokens: number,
     heads: number,
     headDim: number,
-    useMask: number
+    useMask: number,
+    dropoutSeed: number,
+    dropoutP: number
   ) => void;
   attention_bwd_f32: (
     qPtr: number,
@@ -112,6 +125,7 @@ type WasmExports = {
     qGradPtr: number,
     kGradPtr: number,
     vGradPtr: number,
+    scratchPtr: number,
     batch: number,
     tokens: number,
     heads: number,
@@ -119,7 +133,9 @@ type WasmExports = {
     needQGrad: number,
     needKGrad: number,
     needVGrad: number,
-    useMask: number
+    useMask: number,
+    dropoutSeed: number,
+    dropoutP: number
   ) => void;
   adamw_f32: (
     paramPtr: number,
@@ -140,9 +156,19 @@ type WasmExports = {
 export class WasmMatmul {
   private static instance: WasmMatmul | null = null;
   private exports: WasmExports;
+  private memF32: Float32Array;
 
   private constructor(exports: WasmExports) {
     this.exports = exports;
+    this.memF32 = new Float32Array(this.exports.memory.buffer);
+  }
+
+  private getMemF32(bytesNeeded: number): Float32Array {
+    this.ensureMemory(bytesNeeded);
+    if (this.memF32.buffer !== this.exports.memory.buffer) {
+      this.memF32 = new Float32Array(this.exports.memory.buffer);
+    }
+    return this.memF32;
   }
 
   private ensureMemory(bytesNeeded: number): void {
@@ -253,8 +279,7 @@ export class WasmMatmul {
       bPtr + bBytes,
       outPtr + outBytes
     );
-    this.ensureMemory(requiredBytes);
-    const memF32 = new Float32Array(this.exports.memory.buffer);
+    const memF32 = this.getMemF32(requiredBytes);
     memF32.set(a, aPtr / 4);
     memF32.set(b, bPtr / 4);
     memF32.fill(0, outPtr / 4, outPtr / 4 + out.length);
@@ -270,19 +295,22 @@ export class WasmMatmul {
     bGrad: Float32Array,
     m: number,
     k: number,
-    n: number
+    n: number,
+    needAGrad = true,
+    needBGrad = true
   ): void {
+    if (!needAGrad && !needBGrad) return;
     this.exports.reset_heap();
     const aBytes = a.byteLength;
     const bBytes = b.byteLength;
     const outGradBytes = outGrad.byteLength;
-    const aGradBytes = aGrad.byteLength;
-    const bGradBytes = bGrad.byteLength;
+    const aGradBytes = needAGrad ? aGrad.byteLength : 0;
+    const bGradBytes = needBGrad ? bGrad.byteLength : 0;
     const aPtr = this.exports.alloc(aBytes);
     const bPtr = this.exports.alloc(bBytes);
     const outGradPtr = this.exports.alloc(outGradBytes);
-    const aGradPtr = this.exports.alloc(aGradBytes);
-    const bGradPtr = this.exports.alloc(bGradBytes);
+    const aGradPtr = needAGrad ? this.exports.alloc(aGradBytes) : 0;
+    const bGradPtr = needBGrad ? this.exports.alloc(bGradBytes) : 0;
     const requiredBytes = Math.max(
       aPtr + aBytes,
       bPtr + bBytes,
@@ -290,13 +318,12 @@ export class WasmMatmul {
       aGradPtr + aGradBytes,
       bGradPtr + bGradBytes
     );
-    this.ensureMemory(requiredBytes);
-    const memF32 = new Float32Array(this.exports.memory.buffer);
+    const memF32 = this.getMemF32(requiredBytes);
     memF32.set(a, aPtr / 4);
     memF32.set(b, bPtr / 4);
     memF32.set(outGrad, outGradPtr / 4);
-    memF32.set(aGrad, aGradPtr / 4);
-    memF32.set(bGrad, bGradPtr / 4);
+    if (needAGrad) memF32.set(aGrad, aGradPtr / 4);
+    if (needBGrad) memF32.set(bGrad, bGradPtr / 4);
     this.exports.matmul_backward_f32(
       aPtr,
       bPtr,
@@ -305,10 +332,16 @@ export class WasmMatmul {
       bGradPtr,
       m,
       k,
-      n
+      n,
+      needAGrad ? 1 : 0,
+      needBGrad ? 1 : 0
     );
-    aGrad.set(memF32.subarray(aGradPtr / 4, aGradPtr / 4 + aGrad.length));
-    bGrad.set(memF32.subarray(bGradPtr / 4, bGradPtr / 4 + bGrad.length));
+    if (needAGrad) {
+      aGrad.set(memF32.subarray(aGradPtr / 4, aGradPtr / 4 + aGrad.length));
+    }
+    if (needBGrad) {
+      bGrad.set(memF32.subarray(bGradPtr / 4, bGradPtr / 4 + bGrad.length));
+    }
   }
 
   layerNorm(
@@ -333,12 +366,10 @@ export class WasmMatmul {
       betaPtr + (useBeta ? beta!.byteLength : 0),
       outPtr + out.byteLength
     );
-    this.ensureMemory(requiredBytes);
-    const memF32 = new Float32Array(this.exports.memory.buffer);
+    const memF32 = this.getMemF32(requiredBytes);
     memF32.set(a, aPtr / 4);
     if (useGamma) memF32.set(gamma!, gammaPtr / 4);
     if (useBeta) memF32.set(beta!, betaPtr / 4);
-    memF32.fill(0, outPtr / 4, outPtr / 4 + out.length);
     this.exports.layernorm_f32(
       aPtr,
       gammaPtr,
@@ -367,13 +398,14 @@ export class WasmMatmul {
     needGammaGrad: boolean,
     needBetaGrad: boolean
   ): void {
+    if (!needInGrad && !needGammaGrad && !needBetaGrad) return;
     const useGamma = gamma ? 1 : 0;
     const useBeta = 0;
     this.exports.reset_heap();
     const aPtr = this.exports.alloc(a.byteLength);
     const gammaPtr = useGamma ? this.exports.alloc(gamma!.byteLength) : 0;
     const outGradPtr = this.exports.alloc(outGrad.byteLength);
-    const inGradPtr = this.exports.alloc(inGrad.byteLength);
+    const inGradPtr = needInGrad ? this.exports.alloc(inGrad.byteLength) : 0;
     const gammaGradPtr = needGammaGrad
       ? this.exports.alloc(gammaGrad!.byteLength)
       : 0;
@@ -384,16 +416,15 @@ export class WasmMatmul {
       aPtr + a.byteLength,
       gammaPtr + (useGamma ? gamma!.byteLength : 0),
       outGradPtr + outGrad.byteLength,
-      inGradPtr + inGrad.byteLength,
+      inGradPtr + (needInGrad ? inGrad.byteLength : 0),
       gammaGradPtr + (needGammaGrad ? gammaGrad!.byteLength : 0),
       betaGradPtr + (needBetaGrad ? betaGrad!.byteLength : 0)
     );
-    this.ensureMemory(requiredBytes);
-    const memF32 = new Float32Array(this.exports.memory.buffer);
+    const memF32 = this.getMemF32(requiredBytes);
     memF32.set(a, aPtr / 4);
     if (useGamma) memF32.set(gamma!, gammaPtr / 4);
     memF32.set(outGrad, outGradPtr / 4);
-    memF32.set(inGrad, inGradPtr / 4);
+    if (needInGrad) memF32.set(inGrad, inGradPtr / 4);
     if (needGammaGrad) memF32.set(gammaGrad!, gammaGradPtr / 4);
     if (needBetaGrad) memF32.set(betaGrad!, betaGradPtr / 4);
     this.exports.layernorm_backward_f32(
@@ -442,8 +473,7 @@ export class WasmMatmul {
       targetsPtr + targets.byteLength,
       outPtr + 4
     );
-    this.ensureMemory(requiredBytes);
-    const memF32 = new Float32Array(this.exports.memory.buffer);
+    const memF32 = this.getMemF32(requiredBytes);
     memF32.set(logits, logitsPtr / 4);
     memF32.set(targets, targetsPtr / 4);
     memF32[outPtr / 4] = 0;
@@ -456,8 +486,10 @@ export class WasmMatmul {
     targets: Float32Array,
     logitsGrad: Float32Array,
     rows: number,
-    cols: number
+    cols: number,
+    upstream = 1
   ): void {
+    if (upstream === 0) return;
     this.exports.reset_heap();
     const logitsPtr = this.exports.alloc(logits.byteLength);
     const targetsPtr = this.exports.alloc(targets.byteLength);
@@ -467,8 +499,7 @@ export class WasmMatmul {
       targetsPtr + targets.byteLength,
       logitsGradPtr + logitsGrad.byteLength
     );
-    this.ensureMemory(requiredBytes);
-    const memF32 = new Float32Array(this.exports.memory.buffer);
+    const memF32 = this.getMemF32(requiredBytes);
     memF32.set(logits, logitsPtr / 4);
     memF32.set(targets, targetsPtr / 4);
     memF32.set(logitsGrad, logitsGradPtr / 4);
@@ -477,7 +508,8 @@ export class WasmMatmul {
       targetsPtr,
       logitsGradPtr,
       rows,
-      cols
+      cols,
+      upstream
     );
     logitsGrad.set(
       memF32.subarray(
@@ -495,36 +527,46 @@ export class WasmMatmul {
     m: number,
     k: number,
     n: number,
-    activation: number
+    activation: number,
+    preOut: Float32Array | null = null,
+    dropoutSeed = 0,
+    dropoutP = 0
   ): void {
+    const savePre = preOut !== null && activation !== 0;
     this.exports.reset_heap();
     const aPtr = this.exports.alloc(a.byteLength);
     const bPtr = this.exports.alloc(b.byteLength);
     const biasPtr = this.exports.alloc(bias.byteLength);
     const outPtr = this.exports.alloc(out.byteLength);
+    const preOutPtr = savePre ? this.exports.alloc(preOut!.byteLength) : 0;
     const requiredBytes = Math.max(
       aPtr + a.byteLength,
       bPtr + b.byteLength,
       biasPtr + bias.byteLength,
-      outPtr + out.byteLength
+      outPtr + out.byteLength,
+      preOutPtr + (savePre ? preOut!.byteLength : 0)
     );
-    this.ensureMemory(requiredBytes);
-    const memF32 = new Float32Array(this.exports.memory.buffer);
+    const memF32 = this.getMemF32(requiredBytes);
     memF32.set(a, aPtr / 4);
     memF32.set(b, bPtr / 4);
     memF32.set(bias, biasPtr / 4);
-    memF32.fill(0, outPtr / 4, outPtr / 4 + out.length);
     this.exports.matmul_bias_act_f32(
       aPtr,
       bPtr,
       biasPtr,
       outPtr,
+      preOutPtr,
       m,
       k,
       n,
-      activation
+      activation,
+      dropoutSeed >>> 0,
+      dropoutP
     );
     out.set(memF32.subarray(outPtr / 4, outPtr / 4 + out.length));
+    if (savePre) {
+      preOut!.set(memF32.subarray(preOutPtr / 4, preOutPtr / 4 + preOut!.length));
+    }
   }
 
   matmulBiasActBackward(
@@ -541,32 +583,43 @@ export class WasmMatmul {
     activation: number,
     needAGrad: boolean,
     needBGrad: boolean,
-    needBiasGrad: boolean
+    needBiasGrad: boolean,
+    pre: Float32Array | null = null,
+    dropoutSeed = 0,
+    dropoutP = 0
   ): void {
+    if (!needAGrad && !needBGrad && !needBiasGrad) return;
+    const hasPre = pre !== null && activation !== 0;
+    const needDzScratch = hasPre || (activation === 0 && dropoutP > 0);
     this.exports.reset_heap();
     const aPtr = this.exports.alloc(a.byteLength);
     const bPtr = this.exports.alloc(b.byteLength);
     const biasPtr = this.exports.alloc(bias.byteLength);
+    const prePtr = hasPre ? this.exports.alloc(pre!.byteLength) : 0;
     const outGradPtr = this.exports.alloc(outGrad.byteLength);
     const aGradPtr = needAGrad ? this.exports.alloc(aGrad.byteLength) : 0;
     const bGradPtr = needBGrad ? this.exports.alloc(bGrad.byteLength) : 0;
     const biasGradPtr = needBiasGrad
       ? this.exports.alloc(biasGrad.byteLength)
       : 0;
+    const dzScratchBytes = needDzScratch ? m * n * 4 : 0;
+    const dzScratchPtr = needDzScratch ? this.exports.alloc(dzScratchBytes) : 0;
     const requiredBytes = Math.max(
       aPtr + a.byteLength,
       bPtr + b.byteLength,
       biasPtr + bias.byteLength,
+      prePtr + (hasPre ? pre!.byteLength : 0),
       outGradPtr + outGrad.byteLength,
       aGradPtr + (needAGrad ? aGrad.byteLength : 0),
       bGradPtr + (needBGrad ? bGrad.byteLength : 0),
-      biasGradPtr + (needBiasGrad ? biasGrad.byteLength : 0)
+      biasGradPtr + (needBiasGrad ? biasGrad.byteLength : 0),
+      dzScratchPtr + dzScratchBytes
     );
-    this.ensureMemory(requiredBytes);
-    const memF32 = new Float32Array(this.exports.memory.buffer);
+    const memF32 = this.getMemF32(requiredBytes);
     memF32.set(a, aPtr / 4);
     memF32.set(b, bPtr / 4);
     memF32.set(bias, biasPtr / 4);
+    if (hasPre) memF32.set(pre!, prePtr / 4);
     memF32.set(outGrad, outGradPtr / 4);
     if (needAGrad) memF32.set(aGrad, aGradPtr / 4);
     if (needBGrad) memF32.set(bGrad, bGradPtr / 4);
@@ -575,17 +628,21 @@ export class WasmMatmul {
       aPtr,
       bPtr,
       biasPtr,
+      prePtr,
       outGradPtr,
       aGradPtr,
       bGradPtr,
       biasGradPtr,
+      dzScratchPtr,
       m,
       k,
       n,
       activation,
       needAGrad ? 1 : 0,
       needBGrad ? 1 : 0,
-      needBiasGrad ? 1 : 0
+      needBiasGrad ? 1 : 0,
+      dropoutSeed >>> 0,
+      dropoutP
     );
     if (needAGrad) {
       aGrad.set(memF32.subarray(aGradPtr / 4, aGradPtr / 4 + aGrad.length));
@@ -609,7 +666,9 @@ export class WasmMatmul {
     batch: number,
     tokens: number,
     heads: number,
-    headDim: number
+    headDim: number,
+    dropoutSeed = 0,
+    dropoutP = 0
   ): void {
     const useMask = mask ? 1 : 0;
     this.exports.reset_heap();
@@ -618,31 +677,37 @@ export class WasmMatmul {
     const vPtr = this.exports.alloc(v.byteLength);
     const maskPtr = useMask ? this.exports.alloc(mask!.byteLength) : 0;
     const outPtr = this.exports.alloc(out.byteLength);
+    // Scratch for packed-head GEMM attention: 4*T*D + T*T floats (cap at T <= 1024)
+    const usePacked = tokens <= 1024;
+    const scratchBytes = usePacked ? (4 * tokens * headDim + tokens * tokens) * 4 : 0;
+    const scratchPtr = usePacked ? this.exports.alloc(scratchBytes) : 0;
     const requiredBytes = Math.max(
       qPtr + q.byteLength,
       kPtr + k.byteLength,
       vPtr + v.byteLength,
       maskPtr + (useMask ? mask!.byteLength : 0),
-      outPtr + out.byteLength
+      outPtr + out.byteLength,
+      scratchPtr + scratchBytes
     );
-    this.ensureMemory(requiredBytes);
-    const memF32 = new Float32Array(this.exports.memory.buffer);
+    const memF32 = this.getMemF32(requiredBytes);
     memF32.set(q, qPtr / 4);
     memF32.set(k, kPtr / 4);
     memF32.set(v, vPtr / 4);
     if (useMask) memF32.set(mask!, maskPtr / 4);
-    memF32.fill(0, outPtr / 4, outPtr / 4 + out.length);
     this.exports.attention_fwd_f32(
       qPtr,
       kPtr,
       vPtr,
       maskPtr,
       outPtr,
+      scratchPtr,
       batch,
       tokens,
       heads,
       headDim,
-      useMask
+      useMask,
+      dropoutSeed >>> 0,
+      dropoutP
     );
     out.set(memF32.subarray(outPtr / 4, outPtr / 4 + out.length));
   }
@@ -662,8 +727,11 @@ export class WasmMatmul {
     headDim: number,
     needQGrad: boolean,
     needKGrad: boolean,
-    needVGrad: boolean
+    needVGrad: boolean,
+    dropoutSeed = 0,
+    dropoutP = 0
   ): void {
+    if (!needQGrad && !needKGrad && !needVGrad) return;
     const useMask = mask ? 1 : 0;
     this.exports.reset_heap();
     const qPtr = this.exports.alloc(q.byteLength);
@@ -674,6 +742,9 @@ export class WasmMatmul {
     const qGradPtr = needQGrad ? this.exports.alloc(qGrad.byteLength) : 0;
     const kGradPtr = needKGrad ? this.exports.alloc(kGrad.byteLength) : 0;
     const vGradPtr = needVGrad ? this.exports.alloc(vGrad.byteLength) : 0;
+    const usePacked = tokens <= 1024;
+    const scratchBytes = usePacked ? (7 * tokens * headDim + 2 * tokens * tokens) * 4 : 0;
+    const scratchPtr = usePacked ? this.exports.alloc(scratchBytes) : 0;
     const requiredBytes = Math.max(
       qPtr + q.byteLength,
       kPtr + k.byteLength,
@@ -682,10 +753,10 @@ export class WasmMatmul {
       outGradPtr + outGrad.byteLength,
       qGradPtr + (needQGrad ? qGrad.byteLength : 0),
       kGradPtr + (needKGrad ? kGrad.byteLength : 0),
-      vGradPtr + (needVGrad ? vGrad.byteLength : 0)
+      vGradPtr + (needVGrad ? vGrad.byteLength : 0),
+      scratchPtr + scratchBytes
     );
-    this.ensureMemory(requiredBytes);
-    const memF32 = new Float32Array(this.exports.memory.buffer);
+    const memF32 = this.getMemF32(requiredBytes);
     memF32.set(q, qPtr / 4);
     memF32.set(k, kPtr / 4);
     memF32.set(v, vPtr / 4);
@@ -703,6 +774,7 @@ export class WasmMatmul {
       qGradPtr,
       kGradPtr,
       vGradPtr,
+      scratchPtr,
       batch,
       tokens,
       heads,
@@ -710,7 +782,9 @@ export class WasmMatmul {
       needQGrad ? 1 : 0,
       needKGrad ? 1 : 0,
       needVGrad ? 1 : 0,
-      useMask
+      useMask,
+      dropoutSeed >>> 0,
+      dropoutP
     );
     if (needQGrad) {
       qGrad.set(memF32.subarray(qGradPtr / 4, qGradPtr / 4 + qGrad.length));
@@ -747,8 +821,7 @@ export class WasmMatmul {
       mPtr + m.byteLength,
       vPtr + v.byteLength
     );
-    this.ensureMemory(requiredBytes);
-    const memF32 = new Float32Array(this.exports.memory.buffer);
+    const memF32 = this.getMemF32(requiredBytes);
     memF32.set(param, paramPtr / 4);
     memF32.set(grad, gradPtr / 4);
     memF32.set(m, mPtr / 4);
