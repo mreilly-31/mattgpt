@@ -13,3 +13,18 @@ node_modules/
 
 # json model files getting too big
 checkpoints/*
+
+# native C binaries & generated token datasets
+c/mattgpt
+c/bpe
+c/test_grad
+c/*.o
+c/*.so
+c/*.dylib
+*.tokens.bin
+*.sft.bin
+*_sft.bin
+*.tsv
+*.bpe
+__pycache__/
+*.pyc
