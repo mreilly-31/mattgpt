@@ -2,7 +2,7 @@ CC ?= clang
 CXX ?= clang++
 UNAME_S := $(shell uname -s)
 
-CFLAGS := -O3 -std=c11 -Wall -Wextra -fno-math-errno
+CFLAGS := -O3 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -fno-math-errno
 OBJCXXFLAGS := -O3 -std=c++17 -Wall -Wextra -fobjc-arc -fno-exceptions -fno-math-errno
 LDFLAGS := -lm
 METAL_OBJ :=
@@ -25,10 +25,10 @@ mattgpt: mattgpt.c bpe.h metal_backend.h $(METAL_OBJ)
 	$(CC) $(CFLAGS) mattgpt.c $(METAL_OBJ) -o mattgpt $(LDFLAGS)
 
 bpe: bpe.c bpe.h
-	$(CC) -O3 -std=c11 -Wall -Wextra -fno-math-errno bpe.c -o bpe -lm
+	$(CC) -O3 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -fno-math-errno bpe.c -o bpe -lm
 
 libbpe: bpe_lib.c bpe.h
-	$(CC) -O3 -std=c11 -Wall -Wextra -fno-math-errno -shared -fPIC bpe_lib.c -o libbpe.$(SHARED_EXT) -lm
+	$(CC) -O3 -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -fno-math-errno -shared -fPIC bpe_lib.c -o libbpe.$(SHARED_EXT) -lm
 
 test_grad: test_grad.c mattgpt.c bpe.h metal_backend.h $(METAL_OBJ)
 	$(CC) $(CFLAGS) -Wno-unused-function test_grad.c $(METAL_OBJ) -o test_grad $(LDFLAGS)

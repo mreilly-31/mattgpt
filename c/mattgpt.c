@@ -12,6 +12,10 @@
  *   - KV-cached sampling inference (temperature, top-k, top-p, repetition penalty)
  */
 
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <ctype.h>
 #include <fcntl.h>
 #include <math.h>
