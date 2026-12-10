@@ -1,0 +1,1514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MattGPT — Scratch Paper Mind</title>
+<style>
+  :root {
+    --paper: #f7f5f0;
+    --sheet: #ffffff;
+    --sheet-alt: #fbfaf7;
+    --line: #e6e2d8;
+    --line-strong: #cfc9bc;
+    --ink: #191816;
+    --ink-2: #57534c;
+    --ink-3: #8c867c;
+    --cobalt: #2563eb;
+    --cobalt-wash: #dbeafe;
+    --vermilion: #d9483b;
+    --vermilion-wash: #fee2e2;
+    --plum: #6d28d9;
+    --plum-wash: #f3eeff;
+    --sage: #15803d;
+    --sage-wash: #dcfce7;
+    --amber-hi: rgba(250, 204, 21, 0.34);
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    --serif: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    min-height: 100vh;
+    background-color: var(--paper);
+    background-image: radial-gradient(rgba(25, 24, 22, 0.075) 1px, transparent 1px);
+    background-size: 22px 22px;
+    color: var(--ink);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .page {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 26px 24px 56px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  /* Header */
+  header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .brand-wrap { display: flex; flex-direction: column; gap: 3px; }
+  h1 {
+    font-family: var(--serif);
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .subtitle { font-size: 13.5px; color: var(--ink-2); }
+  .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .seg {
+    display: inline-flex;
+    background: var(--sheet);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 2px;
+  }
+  .seg button {
+    border: none;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .seg button.active {
+    background: var(--ink);
+    color: #fff;
+  }
+  .seg button:hover:not(.active) { color: var(--ink); }
+
+  .btn {
+    background: var(--sheet);
+    border: 1px solid var(--line-strong);
+    color: var(--ink);
+    padding: 6px 13px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .btn:hover { background: var(--sheet-alt); border-color: var(--ink-2); }
+  .btn.ink {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: #fff;
+    font-weight: 600;
+  }
+  .btn.ink:hover { background: #2f2d29; }
+  .btn.stop {
+    background: var(--vermilion);
+    border-color: var(--vermilion);
+    color: #fff;
+    font-weight: 600;
+  }
+
+  /* Sheet container */
+  .sheet {
+    background: var(--sheet);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 1px 2px rgba(25, 24, 22, 0.04);
+  }
+
+  /* Prompt Bar */
+  .prompt-sheet {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .prompt-row { display: flex; gap: 10px; align-items: center; }
+  .prompt-input {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--ink);
+    font-family: var(--serif);
+    font-size: 17px;
+    padding: 6px 4px;
+    outline: none;
+  }
+  .prompt-input::placeholder { color: var(--ink-3); }
+  .starters {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px dashed var(--line);
+  }
+  .starter-lbl { font-size: 12px; color: var(--ink-3); }
+  .starter-pill {
+    background: var(--sheet-alt);
+    border: 1px solid var(--line);
+    color: var(--ink-2);
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+  .starter-pill:hover { border-color: var(--ink); color: var(--ink); background: #fff; }
+
+  /* Mood Dials */
+  .section-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: -10px;
+  }
+  .section-lbl {
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .text-btn {
+    background: none;
+    border: none;
+    color: var(--ink-2);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 5px;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-color: var(--line-strong);
+  }
+  .text-btn:hover { color: var(--ink); text-decoration-color: var(--ink); }
+
+  .dials-bar {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 10px;
+  }
+  .dial-card {
+    background: var(--sheet);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: border-color 0.16s ease, background 0.16s ease;
+  }
+  .dial-card.tilted {
+    border-color: var(--plum);
+    background: #fcfaff;
+  }
+  .dial-labels {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .dial-side { color: var(--ink-2); cursor: pointer; transition: color 0.14s; }
+  .dial-side:hover { color: var(--ink); }
+  .dial-side.lit { color: var(--plum); font-weight: 700; }
+  .dial-mid { font-family: var(--mono); font-size: 10.5px; color: var(--ink-3); }
+
+  input[type="range"].mood-range {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 3px;
+    border-radius: 99px;
+    background: var(--line-strong);
+    outline: none;
+    cursor: pointer;
+  }
+  input[type="range"].mood-range::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: var(--sheet);
+    border: 2px solid var(--ink);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.14);
+    cursor: grab;
+  }
+  .dial-card.tilted input[type="range"].mood-range::-webkit-slider-thumb {
+    border-color: var(--plum);
+    background: var(--plum);
+  }
+
+  /* Live Neural Web (Drafting Paper Diagram) */
+  .web-sheet {
+    padding: 12px 16px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .web-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .web-legend {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+  .wdot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-right: 4px;
+    vertical-align: 0;
+  }
+  .web-canvas-wrap { position: relative; width: 100%; height: 220px; }
+  canvas#brainCanvas { width: 100%; height: 100%; display: block; }
+
+  /* Two-Column Paper Spread */
+  .spread {
+    display: grid;
+    grid-template-columns: 1fr 350px;
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 900px) { .spread { grid-template-columns: 1fr; } }
+
+  /* Left: Writing Sheet */
+  .writing-sheet {
+    padding: 26px 30px;
+    min-height: 360px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .writing-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .prompt-echo {
+    font-family: var(--serif);
+    font-size: 14.5px;
+    color: var(--ink-2);
+    font-style: italic;
+  }
+  .hint-note { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+
+  .story-body {
+    font-family: var(--serif);
+    font-size: 19.5px;
+    line-height: 1.85;
+    color: var(--ink);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .word {
+    display: inline;
+    border-radius: 3px;
+    padding: 1px 0.5px;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+  .word:hover { background: rgba(25, 24, 22, 0.07); }
+  .word.prompt-w { color: var(--ink-2); font-size: 16px; }
+  .word.hesitant { border-bottom: 2px solid var(--amber-hi); }
+  .word.wild { background: rgba(254, 240, 138, 0.38); border-bottom: 2px solid rgba(217, 72, 59, 0.45); }
+  .word.forked {
+    background: var(--plum-wash);
+    border-bottom: 2px solid var(--plum);
+  }
+  .word.selected {
+    background: var(--ink) !important;
+    color: #fff !important;
+    padding: 1px 3px;
+    border-radius: 4px;
+  }
+  .word.inspired-hi {
+    background: var(--cobalt-wash);
+    color: #1e3a8a;
+  }
+  .spark { font-family: var(--sans); font-size: 10px; color: var(--plum); vertical-align: super; margin-right: 1px; }
+
+  .empty-stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 52px 20px;
+    gap: 8px;
+  }
+  .empty-stage h2 { font-family: var(--serif); font-size: 18px; font-weight: 600; color: var(--ink); }
+  .empty-stage p { font-size: 13.5px; color: var(--ink-2); max-width: 390px; line-height: 1.6; }
+
+  /* Right: Margin Notes (Mind Reader) */
+  .margin-sheet {
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    position: sticky;
+    top: 18px;
+  }
+  .mind-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .picked-word {
+    font-family: var(--serif);
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--ink);
+    max-width: 185px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .conf-pill {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .conf-sure { background: var(--sage-wash); color: var(--sage); }
+  .conf-mid { background: #fef9c3; color: #854d0e; }
+  .conf-wild { background: var(--vermilion-wash); color: var(--vermilion); }
+
+  .sec-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink-3);
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .sec-sub { font-weight: 400; text-transform: none; letter-spacing: 0; font-size: 11px; }
+
+  .alt-list { display: flex; flex-direction: column; gap: 5px; }
+  .alt-btn {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 8px;
+    background: var(--sheet-alt);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 7px 10px;
+    cursor: pointer;
+    text-align: left;
+    color: var(--ink);
+    position: relative;
+    overflow: hidden;
+    transition: border-color 0.12s;
+  }
+  .alt-btn:hover { border-color: var(--ink); }
+  .alt-btn.is-picked { border-color: var(--sage); background: #fff; }
+  .alt-fill {
+    position: absolute; left: 0; top: 0; bottom: 0;
+    background: rgba(37, 99, 235, 0.09);
+    pointer-events: none;
+  }
+  .alt-btn.is-picked .alt-fill { background: rgba(21, 128, 61, 0.11); }
+  .alt-word { position: relative; z-index: 1; font-family: var(--serif); font-size: 14.5px; font-weight: 600; }
+  .alt-right { position: relative; z-index: 1; display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); }
+  .alt-action { font-family: var(--sans); font-size: 11px; color: var(--plum); font-weight: 600; opacity: 0; }
+  .alt-btn:hover .alt-action { opacity: 1; }
+
+  .journey {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    background: var(--sheet-alt);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 9px 10px;
+  }
+  .j-step {
+    display: flex; flex-direction: column; align-items: center; gap: 1px;
+    background: #fff; border: 1px solid var(--line); border-radius: 6px;
+    padding: 4px 8px; min-width: 56px;
+  }
+  .j-step.final { border-color: var(--sage); background: var(--sage-wash); }
+  .j-stage { font-size: 9px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-3); }
+  .j-word { font-family: var(--serif); font-size: 13px; font-weight: 700; color: var(--ink); }
+  .j-arrow { color: var(--ink-3); font-size: 12px; }
+
+  .inspire-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .inspire-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    background: var(--cobalt-wash); border: 1px solid #bfdbfe;
+    color: #1e3a8a; padding: 4px 9px; border-radius: 999px;
+    font-family: var(--serif); font-size: 13px; font-weight: 600;
+  }
+  .inspire-pct { font-family: var(--mono); font-size: 10.5px; color: var(--cobalt); }
+
+  /* Modals */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(25, 24, 22, 0.36); backdrop-filter: blur(3px);
+    display: none; align-items: center; justify-content: center; z-index: 50; padding: 20px;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    background: var(--sheet); border: 1px solid var(--line-strong); border-radius: 14px;
+    padding: 24px 26px; width: 100%; max-width: 460px; max-height: 88vh; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 14px;
+    box-shadow: 0 20px 50px rgba(25, 24, 22, 0.16);
+  }
+  .modal.wide { max-width: 720px; gap: 18px; }
+  .modal-hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-bottom: 12px; border-bottom: 1px solid var(--line);
+  }
+  .modal h3 { font-family: var(--serif); font-size: 20px; font-weight: 700; }
+  .modal label { font-size: 12.5px; color: var(--ink-2); display: flex; flex-direction: column; gap: 5px; }
+  .modal input[type="text"], .modal select {
+    background: var(--sheet-alt); border: 1px solid var(--line-strong); color: var(--ink);
+    padding: 8px 10px; border-radius: 8px; font-family: inherit; font-size: 13.5px; outline: none;
+  }
+  .modal input[type="text"]:focus, .modal select:focus { border-color: var(--ink); background: #fff; }
+  .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
+  /* Technical Breakdown Typography */
+  .spec-strip {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px;
+  }
+  .spec-box {
+    background: var(--sheet-alt); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .spec-val { font-family: var(--mono); font-size: 15px; font-weight: 700; color: var(--ink); }
+  .spec-lbl { font-size: 11px; color: var(--ink-3); }
+
+  .tech-sec { display: flex; flex-direction: column; gap: 6px; }
+  .tech-sec h4 {
+    font-family: var(--serif); font-size: 15.5px; font-weight: 700; color: var(--ink);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .tech-sec p, .tech-sec li {
+    font-size: 13.5px; color: var(--ink-2); line-height: 1.62;
+  }
+  .tech-sec ul { padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+  .tech-sec code {
+    font-family: var(--mono); font-size: 12px; background: var(--paper);
+    border: 1px solid var(--line); padding: 1px 5px; border-radius: 4px; color: var(--ink);
+  }
+  .pipeline-row {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 4px;
+  }
+  @media (max-width: 640px) { .pipeline-row { grid-template-columns: 1fr; } }
+  .pipe-card {
+    background: var(--sheet-alt); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .pipe-step { font-family: var(--mono); font-size: 10.5px; font-weight: 700; color: var(--cobalt); text-transform: uppercase; }
+  .pipe-title { font-weight: 700; font-size: 13px; color: var(--ink); }
+  .pipe-desc { font-size: 12px; color: var(--ink-2); line-height: 1.5; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div class="brand-wrap">
+      <h1>MattGPT</h1>
+      <div class="subtitle">A 138M-parameter language model trained from scratch — click any word to inspect or rewrite its thoughts.</div>
+    </div>
+    <div class="header-right">
+      <div class="seg" title="Streaming pace">
+        <button id="spdSlow" onclick="setSpeed(170, 'spdSlow')">Slow</button>
+        <button id="spdNorm" class="active" onclick="setSpeed(38, 'spdNorm')">Normal</button>
+        <button id="spdFast" onclick="setSpeed(0, 'spdFast')">Instant</button>
+      </div>
+      <button class="btn" onclick="openModal('techModal')">How It Works</button>
+      <button class="btn" onclick="openModal('settingsModal')">Settings</button>
+    </div>
+  </header>
+
+  <!-- Prompt Sheet -->
+  <div class="sheet prompt-sheet">
+    <div class="prompt-row">
+      <input id="promptInput" class="prompt-input" type="text" placeholder="Ask a question or start a thought…" />
+      <button id="goBtn" class="btn ink">Write</button>
+    </div>
+    <div class="starters" id="starterRow"></div>
+  </div>
+
+  <!-- Mood Dials -->
+  <div class="section-bar">
+    <span class="section-lbl">Mood Dials — drag while writing to steer the residual stream live</span>
+    <div style="display:flex;gap:10px;">
+      <button class="text-btn" onclick="openModal('dialModal')">+ Custom dial</button>
+      <button class="text-btn" onclick="resetDials()">Center all</button>
+    </div>
+  </div>
+  <div class="dials-bar" id="dialsBar"></div>
+
+  <!-- Live Neural Web Diagram -->
+  <div class="sheet web-sheet">
+    <div class="web-hdr">
+      <span class="section-lbl">Live Neural Web — real weights &amp; layer activations</span>
+      <div class="web-legend">
+        <span><i class="wdot" style="background:var(--cobalt);"></i>Active (+)</span>
+        <span><i class="wdot" style="background:var(--vermilion);"></i>Inhibited (−)</span>
+        <span><i class="wdot" style="background:var(--plum);"></i>Mood Dial</span>
+        <button class="text-btn" id="toggleWebBtn" onclick="toggleWeb()">Hide</button>
+      </div>
+    </div>
+    <div class="web-canvas-wrap" id="webWrap">
+      <canvas id="brainCanvas"></canvas>
+    </div>
+  </div>
+
+  <!-- Paper Spread: Left Writing Sheet + Right Margin Notes -->
+  <div class="spread">
+    <div class="sheet writing-sheet">
+      <div class="writing-top">
+        <div class="prompt-echo" id="promptEcho">Scratch pad ready</div>
+        <span class="hint-note" id="stageHint">Click any word to inspect or rewrite</span>
+      </div>
+      <div id="storyBody" class="story-body">
+        <div class="empty-stage">
+          <h2>Start writing above</h2>
+          <p>Yellow-underlined words mark moments the model hesitated. Click any word to see what else it almost wrote, trace which earlier words inspired it, or pick an alternate word to branch the response.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="sheet margin-sheet">
+      <div class="mind-hdr">
+        <div class="picked-word" id="mindWord">—</div>
+        <span class="conf-pill conf-sure" id="mindConf" style="display:none;"></span>
+      </div>
+
+      <div>
+        <div class="sec-title">
+          <span>Almost said</span>
+          <span class="sec-sub">click any to branch</span>
+        </div>
+        <div class="alt-list" id="altList">
+          <div style="font-size:13px;color:var(--ink-3);">Hit <b>Write</b> to see candidate words ranked by probability.</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="sec-title">
+          <span>Thought evolution</span>
+          <span class="sec-sub">early → final layer</span>
+        </div>
+        <div class="journey" id="journeyBox">
+          <span style="font-size:12px;color:var(--ink-3);">Watches the prediction sharpen across transformer layers.</span>
+        </div>
+      </div>
+
+      <div>
+        <div class="sec-title">
+          <span>Inspired by</span>
+          <span class="sec-sub">highlighted in blue</span>
+        </div>
+        <div class="inspire-list" id="inspireList">
+          <span style="font-size:12px;color:var(--ink-3);">Select a word to highlight what earlier words it attended to.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Technical Breakdown Modal -->
+<div class="modal-bg" id="techModal" onclick="if(event.target===this)closeModal('techModal')">
+  <div class="modal wide">
+    <div class="modal-hdr">
+      <h3>How MattGPT Works Under the Hood</h3>
+      <button class="btn" onclick="closeModal('techModal')">Close</button>
+    </div>
+
+    <div class="spec-strip" id="techSpecs">
+      <div class="spec-box"><span class="spec-val" id="spParams">138.4M</span><span class="spec-lbl">Parameters</span></div>
+      <div class="spec-box"><span class="spec-val" id="spLayers">16 × 12</span><span class="spec-lbl">Layers × Heads</span></div>
+      <div class="spec-box"><span class="spec-val" id="spVocab">32,768</span><span class="spec-lbl">Custom BPE Vocab</span></div>
+      <div class="spec-box"><span class="spec-val">10B</span><span class="spec-lbl">Pretrain Tokens</span></div>
+      <div class="spec-box"><span class="spec-val">Pure C11</span><span class="spec-lbl">Inference Engine</span></div>
+    </div>
+
+    <div class="tech-sec">
+      <h4>1. Built 100% From Scratch — Zero Pretrained Weights or APIs</h4>
+      <p>
+        Every weight in this model started as random Gaussian noise and was trained end-to-end. Even the tokenizer (<code>c/bpe.c</code>) and inference engine (<code>c/mattgpt.c</code> + <code>c/glassbox_lib.c</code>) are hand-written in C11 with zero ML framework dependencies at serving time — using Apple Accelerate / Metal on Mac and OpenBLAS on Linux Cloud Run.
+      </p>
+      <p>
+        The architecture is a modern <b>Llama + QK-Norm</b> transformer (<code>RMSNorm</code>, parameter-free per-head <code>QK-Norm</code> before adjacent-pair <code>RoPE</code>, <code>SwiGLU</code> feed-forward blocks, tied embeddings, and dedicated <code>&lt;|system|&gt;</code>, <code>&lt;|user|&gt;</code>, <code>&lt;|assistant|&gt;</code>, <code>&lt;|endoftext|&gt;</code> chat tokens).
+      </p>
+    </div>
+
+    <div class="tech-sec">
+      <h4>2. Three-Stage Training Pipeline</h4>
+      <div class="pipeline-row">
+        <div class="pipe-card">
+          <span class="pipe-step">Stage 1 · Pretrain</span>
+          <span class="pipe-title">10B Tokens (WSD + Annealing)</span>
+          <span class="pipe-desc">Streamed 60% FineWeb-Edu, 30% Cosmopedia v2 textbooks, and 10% CodeParrot Python at peak <code>lr=1.5e-3</code> (stabilized by QK-Norm), shifting to 45% textbooks / 20% code during the final 12% cosine cooldown (final <code>val_loss=2.45</code>, <code>0.82 bpb</code>).</span>
+        </div>
+        <div class="pipe-card">
+          <span class="pipe-step">Stage 2 · Chat SFT</span>
+          <span class="pipe-title">120K SmolTalk Dialogues</span>
+          <span class="pipe-desc">Multi-turn supervised fine-tuning with assistant-only loss masking so the model learns structured answers, explanations, and clean stopping on <code>&lt;|endoftext|&gt;</code>.</span>
+        </div>
+        <div class="pipe-card">
+          <span class="pipe-step">Stage 3 · DPO Alignment</span>
+          <span class="pipe-title">40K UltraFeedback Pairs</span>
+          <span class="pipe-desc">Direct Preference Optimization (<code>&beta;=0.1</code> + chosen NLL anchor) contrasting helpful vs. rambling answers — reaching <b>68.8%</b> preference accuracy and cutting repetition.</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="tech-sec">
+      <h4>3. How Each Glass-Box Visual Works Live</h4>
+      <ul>
+        <li><b>Live Neural Web:</b> Every node's intensity is the real z-scored activation of a channel group in that layer's residual stream (<code>tmp_x</code>); every fiber is drawn from the real pooled projection matrix <code>attproj_w</code>, modulated by live firing signal <code>|act &times; weight|</code>.</li>
+        <li><b>Thought Evolution (Logit Lens):</b> After every layer <code>0..L-1</code>, the C engine runs a single batched <code>cblas_sgemm</code> projecting all intermediate residual vectors through <code>lnf + wte<sup>T</sup></code> to see what word each layer would predict if generation stopped there.</li>
+        <li><b>Inspired By (Attention Flow):</b> Captures multi-head causal softmax weights across semantic layers and highlights the highest-weight source tokens directly in the text.</li>
+        <li><b>Mood Dials (Contrastive Activation Steering):</b> Runs positive vs. negative concept prompts through a scratch KV cache, computes the mean residual difference <code>v<sub>l</sub> = &mu;<sub>+</sub> &minus; &mu;<sub>&minus;</sub></code> normalized by layer RMS and span, and injects <code>&alpha;&middot;v<sub>l</sub></code> directly into <code>tmp_x</code> mid-generation.</li>
+        <li><b>Click-to-Branch (Zero-Recompute KV Fork):</b> Clicking any runner-up word rewinds <code>kv.len</code> to that exact position (reusing cached keys/values with zero recomputation), forces the chosen token, and streams the alternate timeline.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- Custom Mood Dial Modal -->
+<div class="modal-bg" id="dialModal" onclick="if(event.target===this)closeModal('dialModal')">
+  <div class="modal">
+    <div class="modal-hdr">
+      <h3>Make a Custom Mood Dial</h3>
+      <button class="btn" onclick="closeModal('dialModal')">Cancel</button>
+    </div>
+    <p style="font-size:13px;color:var(--ink-2);line-height:1.5;">
+      Write two opposite example sentences. MattGPT measures the difference inside its residual stream and creates a live slider in under a second.
+    </p>
+    <label>Left label (e.g. Pirate)
+      <input id="dialLeftLbl" type="text" placeholder="Pirate" />
+    </label>
+    <label>Left example sentence
+      <input id="dialLeftEx" type="text" placeholder="Ahoy matey! Set sail across the stormy seas for buried treasure!" />
+    </label>
+    <label>Right label (e.g. Robot)
+      <input id="dialRightLbl" type="text" placeholder="Robot" />
+    </label>
+    <label>Right example sentence
+      <input id="dialRightEx" type="text" placeholder="System initialized. Calculating optimal parameters with precision." />
+    </label>
+    <div class="modal-foot">
+      <button class="btn ink" id="createDialBtn">Create Dial</button>
+    </div>
+  </div>
+</div>
+
+<!-- Settings Modal -->
+<div class="modal-bg" id="settingsModal" onclick="if(event.target===this)closeModal('settingsModal')">
+  <div class="modal">
+    <div class="modal-hdr">
+      <h3>Settings</h3>
+      <button class="btn" onclick="closeModal('settingsModal')">Done</button>
+    </div>
+    <label>Active Checkpoint
+      <select id="modelSelect"></select>
+    </label>
+    <label>Prompt Mode
+      <select id="modeSelect">
+        <option value="chat">Assistant / Question</option>
+        <option value="raw">Continue Exact Text</option>
+      </select>
+    </label>
+    <label>Creativity (Temperature: <span id="tempValLbl" style="font-family:var(--mono);">0.70</span>)
+      <input id="tempRange" class="mood-range" type="range" min="0" max="1.3" step="0.05" value="0.70"
+             oninput="document.getElementById('tempValLbl').textContent=Number(this.value).toFixed(2)" />
+    </label>
+    <label>Max Length (<span id="lenValLbl" style="font-family:var(--mono);">140</span> tokens)
+      <input id="lenRange" class="mood-range" type="range" min="40" max="300" step="10" value="140"
+             oninput="document.getElementById('lenValLbl').textContent=this.value" />
+    </label>
+  </div>
+</div>
+
+<script>
+const SID = (window.crypto && crypto.randomUUID)
+  ? crypto.randomUUID()
+  : ('s-' + Math.random().toString(36).slice(2) + Date.now().toString(36));
+
+const S = {
+  models: [],
+  active: null,
+  steers: [],
+  tokens: [],
+  selectedPos: null,
+  es: null,
+  streaming: false,
+  delayMs: 38,
+  userLockedWord: false,
+  webVisible: true,
+  waveStartMs: 0,
+  brainTok: null,
+};
+
+const $ = (id) => document.getElementById(id);
+function openModal(id) { $(id).classList.add('open'); }
+function closeModal(id) { $(id).classList.remove('open'); }
+
+function setSpeed(ms, btnId) {
+  S.delayMs = ms;
+  ['spdSlow', 'spdNorm', 'spdFast'].forEach(id => $(id).classList.toggle('active', id === btnId));
+}
+
+function toggleWeb() {
+  S.webVisible = !S.webVisible;
+  $('webWrap').style.display = S.webVisible ? '' : 'none';
+  $('toggleWebBtn').textContent = S.webVisible ? 'Hide' : 'Show';
+  if (S.webVisible) resizeBrainCanvas();
+}
+
+function cleanWord(s) {
+  if (!s) return '';
+  if (s === '\n') return '↵';
+  const trimmed = s.trim();
+  if (!trimmed) return '␣';
+  return trimmed;
+}
+
+function escHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function stripEmoji(s) {
+  return s.replace(/^[\p{Emoji_Presentation}\p{Extended_Pictographic}\uFE0F\s]+/u, '').trim() || s.trim();
+}
+
+async function apiJson(url, opts = {}) {
+  const r = await fetch(url, opts);
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
+}
+
+function parseDialName(name) {
+  const sep = name.includes('|') ? '|' : (name.includes('<->') ? '<->' : null);
+  if (sep) {
+    const [l, r] = name.split(sep);
+    return [stripEmoji(l), stripEmoji(r)];
+  }
+  return [stripEmoji(name), 'Opposite'];
+}
+
+function renderDials() {
+  const bar = $('dialsBar');
+  bar.innerHTML = '';
+  for (const s of S.steers) {
+    const [leftLbl, rightLbl] = parseDialName(s.name);
+    const sliderVal = -Number(s.alpha || 0);
+    const card = document.createElement('div');
+    card.className = 'dial-card' + (Math.abs(sliderVal) > 0.05 ? ' tilted' : '');
+
+    const leftLit = sliderVal < -0.15 ? 'lit' : '';
+    const rightLit = sliderVal > 0.15 ? 'lit' : '';
+    const pct = Math.round((Math.abs(sliderVal) / 2.0) * 100);
+    const midTag = Math.abs(sliderVal) <= 0.1 ? '0%' : `${pct}%`;
+
+    card.innerHTML = `
+      <div class="dial-labels">
+        <span class="dial-side ${leftLit}" data-dir="-1.5">${escHtml(leftLbl)}</span>
+        <span class="dial-mid" id="dtag-${s.slot}">${midTag}</span>
+        <span class="dial-side ${rightLit}" data-dir="1.5">${escHtml(rightLbl)}</span>
+      </div>
+      <input class="mood-range" type="range" min="-2.0" max="2.0" step="0.1" value="${sliderVal}" />
+    `;
+
+    const range = card.querySelector('input');
+    const applyVal = (v) => {
+      range.value = v;
+      const alpha = -v;
+      s.alpha = alpha;
+      card.classList.toggle('tilted', Math.abs(v) > 0.05);
+      const sides = card.querySelectorAll('.dial-side');
+      sides[0].classList.toggle('lit', v < -0.15);
+      sides[1].classList.toggle('lit', v > 0.15);
+      const p = Math.round((Math.abs(v) / 2.0) * 100);
+      $(`dtag-${s.slot}`).textContent = Math.abs(v) <= 0.1 ? '0%' : `${p}%`;
+      fetch('/api/steer/set', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ sid: SID, slot: s.slot, alpha }),
+      });
+    };
+
+    range.oninput = (e) => applyVal(parseFloat(e.target.value));
+    card.querySelectorAll('.dial-side').forEach(el => {
+      el.onclick = () => applyVal(parseFloat(el.dataset.dir));
+    });
+    bar.appendChild(card);
+  }
+}
+
+async function resetDials() {
+  for (const s of S.steers) {
+    s.alpha = 0;
+    await fetch('/api/steer/set', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ sid: SID, slot: s.slot, alpha: 0 }),
+    });
+  }
+  renderDials();
+}
+
+function renderStarters() {
+  const V = S.active ? S.active.vocab_size : 4096;
+  const name = (S.active?.ckpt_name || '').toLowerCase();
+  let list;
+  if (V >= 16000) {
+    list = [
+      { label: 'How photosynthesis works', mode: 'chat', text: 'Explain how photosynthesis works in simple terms.' },
+      { label: 'Explain gravity', mode: 'chat', text: 'Explain how gravity works.' },
+      { label: 'Tips for better sleep', mode: 'chat', text: 'Give me three practical tips for getting better sleep.' },
+      { label: 'Python palindrome function', mode: 'chat', text: 'Write a short Python function that checks if a word is a palindrome.' },
+    ];
+  } else if (V === 256) {
+    list = [
+      { label: 'Romeo speaks', mode: 'raw', text: 'ROMEO:\n' },
+      { label: 'Royal decree', mode: 'raw', text: 'KING:\nWhat news from the battle?' },
+    ];
+  } else if (name.includes('sft')) {
+    list = [
+      { label: 'Shy dragon', mode: 'chat', text: 'Write a short story about a shy little dragon who learns to fly.' },
+      { label: 'Glowing blue key', mode: 'chat', text: 'Write a story about a curious fox who finds a glowing blue key in the woods.' },
+      { label: 'Lost puppy', mode: 'chat', text: 'Write a story about a brave girl who helps a lost puppy find home.' },
+    ];
+  } else {
+    list = [
+      { label: 'Glowing blue key', mode: 'raw', text: 'Once upon a time, a curious little fox found a glowing blue key in the forest.' },
+      { label: 'Magic silver hat', mode: 'raw', text: 'One sunny morning, Tim put on his grandfather\'s strange silver hat and' },
+    ];
+  }
+
+  const row = $('starterRow');
+  row.innerHTML = '<span class="starter-lbl">Try:</span>';
+  for (const item of list) {
+    const b = document.createElement('button');
+    b.className = 'starter-pill';
+    b.textContent = item.label;
+    b.onclick = () => {
+      $('modeSelect').value = item.mode;
+      $('promptInput').value = item.text;
+      runGenerate();
+    };
+    row.appendChild(b);
+  }
+  if (!$('promptInput').value.trim()) {
+    $('modeSelect').value = list[0].mode;
+    $('promptInput').value = list[0].text;
+  }
+}
+
+function getInspiredIndices(tok) {
+  if (!tok || !tok.attn_avg || !tok.attn_avg.length) return [];
+  const L = tok.attn_avg.length;
+  const startL = Math.floor(L / 3);
+  const seqLen = tok.attn_avg[0].length;
+  const scores = new Array(seqLen).fill(0);
+  const countL = Math.max(1, L - startL);
+  for (let l = startL; l < L; l++) {
+    for (let t = 0; t < seqLen; t++) scores[t] += tok.attn_avg[l][t] / countL;
+  }
+
+  const ranked = [];
+  for (let i = 0; i < Math.min(seqLen, tok.pos); i++) {
+    const src = S.tokens[i];
+    if (!src) continue;
+    const w = src.text.trim();
+    if (!w || w.length < 2) continue;
+    if (/^(User|Assistant|[:\.,!\?\"\n]+|<\|.*\|>)$/i.test(w)) continue;
+    ranked.push({ pos: i, text: w, weight: scores[i] });
+  }
+  ranked.sort((a, b) => b.weight - a.weight);
+  return ranked.slice(0, 4);
+}
+
+function renderStory() {
+  const body = $('storyBody');
+  const genTokens = S.tokens.filter(t => t && t.role === 'gen');
+  if (!genTokens.length && !S.tokens.length) return;
+
+  const sel = S.selectedPos !== null ? S.tokens[S.selectedPos] : null;
+  const inspired = sel ? getInspiredIndices(sel) : [];
+  const inspiredSet = new Set(inspired.map(x => x.pos));
+
+  const frag = document.createDocumentFragment();
+  const showPromptInline = $('modeSelect').value === 'raw';
+
+  for (const t of S.tokens) {
+    if (!t) continue;
+    if (t.role === 'prompt' && !showPromptInline) continue;
+    const sp = document.createElement('span');
+    let cls = 'word';
+    if (t.role === 'prompt') cls += ' prompt-w';
+    else {
+      if (t.forced) cls += ' forked';
+      else if (t.entropy > 2.8) cls += ' wild';
+      else if (t.entropy > 1.5) cls += ' hesitant';
+    }
+    if (t.pos === S.selectedPos) cls += ' selected';
+    else if (inspiredSet.has(t.pos)) cls += ' inspired-hi';
+
+    sp.className = cls;
+    if (t.forced) {
+      const mk = document.createElement('span');
+      mk.className = 'spark';
+      mk.textContent = '⑂';
+      sp.appendChild(mk);
+    }
+    sp.appendChild(document.createTextNode(t.text));
+    if (t.role === 'gen') {
+      sp.onclick = () => {
+        S.userLockedWord = true;
+        selectWord(t.pos);
+      };
+    }
+    frag.appendChild(sp);
+  }
+  body.innerHTML = '';
+  body.appendChild(frag);
+}
+
+function selectWord(pos) {
+  const t = S.tokens[pos];
+  if (!t || t.role !== 'gen') return;
+  S.selectedPos = pos;
+  renderStory();
+  renderMindCard(t);
+}
+
+function renderMindCard(t) {
+  S.brainTok = t;
+  S.waveStartMs = performance.now();
+  $('mindWord').textContent = `“${cleanWord(t.text)}”`;
+
+  const conf = $('mindConf');
+  conf.style.display = '';
+  if (t.forced) {
+    conf.className = 'conf-pill conf-mid';
+    conf.textContent = 'Branched word';
+  } else if (t.entropy < 1.2) {
+    conf.className = 'conf-pill conf-sure';
+    conf.textContent = 'Confident';
+  } else if (t.entropy < 2.6) {
+    conf.className = 'conf-pill conf-mid';
+    conf.textContent = 'Weighing options';
+  } else {
+    conf.className = 'conf-pill conf-wild';
+    conf.textContent = 'Uncertain leap';
+  }
+
+  const altBox = $('altList');
+  altBox.innerHTML = '';
+  const cands = (t.topk || []).slice(0, 5);
+  for (const c of cands) {
+    const isPicked = c.id === t.id;
+    const btn = document.createElement('button');
+    btn.className = 'alt-btn' + (isPicked ? ' is-picked' : '');
+    const pct = Math.max(1, Math.round(c.prob * 100));
+    btn.innerHTML = `
+      <div class="alt-fill" style="width:${Math.min(100, c.prob * 100)}%"></div>
+      <span class="alt-word">${escHtml(cleanWord(c.text))}${isPicked ? ' ✓' : ''}</span>
+      <span class="alt-right">
+        <span class="alt-action">${isPicked ? '' : 'branch →'}</span>
+        <span>${pct}%</span>
+      </span>
+    `;
+    btn.onclick = () => { if (!isPicked) runFork(t.pos, c.id); };
+    altBox.appendChild(btn);
+  }
+
+  const jBox = $('journeyBox');
+  const lens = t.logit_lens || [];
+  if (lens.length >= 2) {
+    const L = lens.length;
+    const picks = [
+      { label: 'Early', row: lens[Math.min(2, L - 1)] },
+      { label: 'Middle', row: lens[Math.floor(L * 0.5)] },
+      { label: 'Late', row: lens[Math.max(0, L - 2)] },
+      { label: 'Final', row: lens[L - 1], isFinal: true },
+    ];
+    const clean = [];
+    for (let i = 0; i < picks.length; i++) {
+      if (i === 0 || i === picks.length - 1 || picks[i].row.l !== picks[i - 1].row.l) {
+        clean.push(picks[i]);
+      }
+    }
+    jBox.innerHTML = clean.map((p, idx) => `
+      ${idx > 0 ? '<span class="j-arrow">→</span>' : ''}
+      <div class="j-step ${p.isFinal ? 'final' : ''}">
+        <span class="j-stage">${p.label}</span>
+        <span class="j-word">${escHtml(cleanWord(p.row.top1_text))}</span>
+      </div>
+    `).join('');
+  }
+
+  const insBox = $('inspireList');
+  const inspired = getInspiredIndices(t);
+  if (!inspired.length) {
+    insBox.innerHTML = '<span style="font-size:12px;color:var(--ink-3);">Opening word</span>';
+  } else {
+    const maxW = Math.max(...inspired.map(x => x.weight), 0.01);
+    insBox.innerHTML = inspired.map(x => {
+      const pct = Math.max(5, Math.round((x.weight / maxW) * 100));
+      return `<span class="inspire-pill">“${escHtml(x.text)}” <span class="inspire-pct">${pct}%</span></span>`;
+    }).join('');
+  }
+}
+
+function stopStream() {
+  if (S.es) { S.es.close(); S.es = null; }
+  S.streaming = false;
+  $('goBtn').textContent = 'Write';
+  $('goBtn').className = 'btn ink';
+}
+
+function attachStream(es) {
+  S.es = es;
+  S.streaming = true;
+  S.userLockedWord = false;
+  $('goBtn').textContent = 'Stop';
+  $('goBtn').className = 'btn stop';
+
+  es.addEventListener('prompt', (e) => {
+    const d = JSON.parse(e.data);
+    S.tokens = d.tokens;
+    renderStory();
+  });
+
+  es.addEventListener('fork_start', (e) => {
+    const d = JSON.parse(e.data);
+    S.tokens = S.tokens.slice(0, d.fork_pos);
+    $('stageHint').textContent = `Branched from “${cleanWord(d.text)}”`;
+    renderStory();
+  });
+
+  es.addEventListener('token', (e) => {
+    const tok = JSON.parse(e.data);
+    S.tokens[tok.pos] = tok;
+    if (!S.userLockedWord) {
+      S.selectedPos = tok.pos;
+      renderMindCard(tok);
+    }
+    renderStory();
+  });
+
+  es.addEventListener('done', () => stopStream());
+  es.addEventListener('error', () => stopStream());
+}
+
+function runGenerate() {
+  if (S.streaming) {
+    fetch('/api/stop', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ sid: SID }),
+    });
+    stopStream();
+    return;
+  }
+  const prompt = $('promptInput').value.trim();
+  if (!prompt) return;
+  S.tokens = [];
+  S.selectedPos = null;
+  $('promptEcho').textContent = `“${prompt}”`;
+  $('stageHint').textContent = 'Click any word to inspect or rewrite';
+
+  const qs = new URLSearchParams({
+    sid: SID,
+    prompt,
+    mode: $('modeSelect').value,
+    max_tokens: $('lenRange').value,
+    temp: $('tempRange').value,
+    top_k: '40',
+    top_p: '0.9',
+    rep_penalty: '1.08',
+    seed: String(Math.floor(Math.random() * 999999) + 1),
+    delay_ms: String(S.delayMs),
+  });
+  attachStream(new EventSource('/api/stream?' + qs.toString()));
+}
+
+function runFork(forkPos, forcedId) {
+  stopStream();
+  const qs = new URLSearchParams({
+    sid: SID,
+    pos: String(forkPos),
+    id: String(forcedId),
+    mode: $('modeSelect').value,
+    max_tokens: $('lenRange').value,
+    temp: $('tempRange').value,
+    top_k: '40',
+    top_p: '0.9',
+    rep_penalty: '1.08',
+    delay_ms: String(S.delayMs),
+  });
+  attachStream(new EventSource('/api/fork?' + qs.toString()));
+}
+
+$('goBtn').onclick = runGenerate;
+$('promptInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    runGenerate();
+  }
+});
+
+$('createDialBtn').onclick = async () => {
+  const lLbl = $('dialLeftLbl').value.trim() || 'More';
+  const rLbl = $('dialRightLbl').value.trim() || 'Less';
+  const lEx = $('dialLeftEx').value.trim();
+  const rEx = $('dialRightEx').value.trim();
+  if (!lEx || !rEx) return alert('Add a short example sentence for both sides.');
+  $('createDialBtn').disabled = true;
+  try {
+    const d = await apiJson('/api/steer/create', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        sid: SID,
+        name: `${lLbl}|${rLbl}`,
+        pos_prompts: [lEx],
+        neg_prompts: [rEx],
+      }),
+    });
+    S.steers = d.steers;
+    renderDials();
+    closeModal('dialModal');
+    $('dialLeftLbl').value = '';
+    $('dialLeftEx').value = '';
+    $('dialRightLbl').value = '';
+    $('dialRightEx').value = '';
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    $('createDialBtn').disabled = false;
+  }
+};
+
+function updateTechSpecs() {
+  if (!S.active) return;
+  $('spParams').textContent = `${(S.active.num_params / 1e6).toFixed(1)}M`;
+  $('spLayers').textContent = `${S.active.num_layers} × ${S.active.num_heads}`;
+  $('spVocab').textContent = Number(S.active.vocab_size).toLocaleString();
+}
+
+$('modelSelect').onchange = async (e) => {
+  stopStream();
+  const opt = e.target.selectedOptions[0];
+  const d = await apiJson('/api/load', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ sid: SID, ckpt_path: opt.value, tok_path: opt.dataset.tok }),
+  });
+  S.active = d.active;
+  S.steers = d.steers;
+  S.tokens = [];
+  S.selectedPos = null;
+  $('promptInput').value = '';
+  updateTechSpecs();
+  renderDials();
+  renderStarters();
+  S.brainTok = null;
+  resizeBrainCanvas();
+};
+
+async function init() {
+  const d = await apiJson('/api/models?sid=' + encodeURIComponent(SID));
+  S.models = d.models;
+  S.active = d.active;
+  S.steers = d.steers;
+
+  const sel = $('modelSelect');
+  sel.innerHTML = '';
+  for (const m of S.models) {
+    const opt = document.createElement('option');
+    opt.value = m.path;
+    opt.dataset.tok = m.tok_path;
+    opt.textContent = `${m.name.replace('.c.ckpt','')} (${m.size_mb} MB)`;
+    if (m.path === S.active.ckpt_path) opt.selected = true;
+    sel.appendChild(opt);
+  }
+  if (d.locked_model) {
+    sel.closest('label').style.display = 'none';
+  }
+  updateTechSpecs();
+  renderDials();
+  renderStarters();
+  resizeBrainCanvas();
+  requestAnimationFrame(drawBrainLoop);
+}
+
+/* ============================================================================
+ * 60fps Ink-on-Paper Neural Web Canvas (Real Pooled Weights & Activations)
+ * ============================================================================ */
+let brainCtx = null;
+let brainW = 900, brainH = 220;
+
+function resizeBrainCanvas() {
+  const canvas = $('brainCanvas');
+  if (!canvas || !S.webVisible) return;
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  brainW = Math.max(300, rect.width);
+  brainH = Math.max(170, rect.height);
+  canvas.width = Math.round(brainW * dpr);
+  canvas.height = Math.round(brainH * dpr);
+  brainCtx = canvas.getContext('2d');
+  brainCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', resizeBrainCanvas);
+
+function drawBrainLoop(now) {
+  requestAnimationFrame(drawBrainLoop);
+  if (!S.webVisible || !brainCtx || !S.active || !S.active.web_weights) return;
+
+  const ctx = brainCtx;
+  const W = brainW, H = brainH;
+  ctx.clearRect(0, 0, W, H);
+
+  const L = S.active.num_layers;
+  const N = S.active.web_nodes || 12;
+  const weights = S.active.web_weights;
+  const tok = S.brainTok;
+
+  const padLeft = 84;
+  const padRight = 114;
+  const padTop = 30;
+  const padBot = 18;
+  const numCols = L + 1;
+  const usableW = Math.max(120, W - padLeft - padRight);
+  const usableH = Math.max(80, H - padTop - padBot);
+
+  const colX = (c) => padLeft + (c / Math.max(1, numCols - 1)) * usableW;
+  const nodeY = (u) => padTop + ((u + 0.5) / N) * usableH;
+
+  const idleT = now * 0.0012;
+  const cols = [];
+  for (let c = 0; c < numCols; c++) {
+    if (tok && tok.web_in && tok.web_acts) {
+      cols.push(c === 0 ? tok.web_in : tok.web_acts[c - 1]);
+    } else {
+      const arr = new Array(N);
+      for (let u = 0; u < N; u++) arr[u] = Math.sin(idleT + c * 0.6 + u * 0.42) * 0.3;
+      cols.push(arr);
+    }
+  }
+
+  const waveElapsed = now - S.waveStartMs;
+  const waveDur = S.delayMs >= 120 ? 340 : 240;
+  const waveP = tok ? Math.min(1.25, waveElapsed / waveDur) : -1;
+
+  // 1. Mood Dial subtle plum drafting band
+  const activeDials = S.steers.filter(s => Math.abs(s.alpha) > 0.08);
+  if (activeDials.length) {
+    let maxStrength = 0, minL = L, maxL = -1;
+    for (const s of activeDials) {
+      maxStrength = Math.max(maxStrength, Math.min(1, Math.abs(s.alpha) / 1.8));
+      minL = Math.min(minL, s.layer_start);
+      maxL = Math.max(maxL, s.layer_end);
+    }
+    const x0 = colX(minL + 1) - 14;
+    const x1 = colX(maxL + 1) + 14;
+    ctx.fillStyle = `rgba(109, 40, 217, ${(0.045 + 0.06 * maxStrength).toFixed(3)})`;
+    ctx.strokeStyle = `rgba(109, 40, 217, ${(0.18 + 0.25 * maxStrength).toFixed(3)})`;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.roundRect(x0, padTop - 6, x1 - x0, usableH + 12, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = '#6d28d9';
+    ctx.font = '600 9.5px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('mood steering', (x0 + x1) / 2, H - 4);
+  }
+
+  // 2. Real Synaptic Weight Fibers (delicate ink on white paper)
+  for (let l = 0; l < L; l++) {
+    const xA = colX(l), xB = colX(l + 1), mx = (xA + xB) * 0.5;
+    const wMat = weights[l], actA = cols[l], actB = cols[l + 1];
+    const segCenter = (l + 0.5) / L;
+    const waveBoost = waveP >= 0 ? Math.max(0, 1 - Math.abs(waveP - segCenter) * 4.2) : 0;
+
+    for (let u = 0; u < N; u++) {
+      const yA = nodeY(u), aU = actA[u];
+      for (let v = 0; v < N; v++) {
+        const w = wMat[u][v], absW = Math.abs(w);
+        if (absW < 0.28) continue;
+        const sig = aU * w, absSig = Math.abs(sig);
+        const yB = nodeY(v);
+
+        const fire = tok ? Math.min(1, absSig * 1.45) : (absW * 0.22);
+        const alpha = 0.04 + absW * 0.05 + fire * (0.36 + waveBoost * 0.42);
+        if (alpha < 0.055) continue;
+
+        const isPos = sig >= 0;
+        // Cobalt ink (+) vs Vermilion ink (-)
+        const rgb = isPos ? '37,99,235' : '217,72,59';
+        ctx.strokeStyle = `rgba(${rgb},${Math.min(0.82, alpha).toFixed(3)})`;
+        ctx.lineWidth = 0.5 + fire * (1.25 + waveBoost * 1.1);
+        ctx.beginPath();
+        ctx.moveTo(xA, yA);
+        ctx.bezierCurveTo(mx, yA, mx, yB, xB, yB);
+        ctx.stroke();
+
+        if (waveBoost > 0.25 && absSig > 0.42 && Math.abs(actB[v]) > 0.25) {
+          const t = Math.min(1, Math.max(0, (waveP - l / L) * L));
+          const omt = 1 - t;
+          const px = omt*omt*omt*xA + 3*omt*omt*t*mx + 3*omt*t*t*mx + t*t*t*xB;
+          const py = omt*omt*omt*yA + 3*omt*omt*t*yA + 3*omt*t*t*yB + t*t*t*yB;
+          ctx.fillStyle = isPos ? '#1d4ed8' : '#b91c1c';
+          ctx.beginPath();
+          ctx.arc(px, py, 2.0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  }
+
+  // 3. Output Fan -> Top 3 candidate words on right
+  const top3 = tok && tok.topk ? tok.topk.slice(0, 3) : [];
+  const outX = W - padRight + 18;
+  const lastX = colX(L);
+  const lastAct = cols[L];
+  if (top3.length) {
+    const outYs = top3.map((_, idx) => padTop + ((idx + 0.5) / top3.length) * usableH);
+    const outBoost = waveP >= 0 ? Math.max(0, 1 - Math.abs(waveP - 1.02) * 3.5) : 0;
+    for (let k = 0; k < top3.length; k++) {
+      const cand = top3[k], isChosen = cand.id === tok.id, oy = outYs[k];
+      const prob = Math.max(0.05, cand.prob);
+
+      for (let u = 0; u < N; u++) {
+        const mag = Math.abs(lastAct[u]);
+        if (mag < 0.35) continue;
+        const yA = nodeY(u), mx = (lastX + outX) * 0.5;
+        const col = isChosen ? '21,128,61' : '140,134,124';
+        ctx.strokeStyle = `rgba(${col},${(0.1 + prob * mag * (isChosen ? 0.62 + outBoost * 0.25 : 0.3)).toFixed(3)})`;
+        ctx.lineWidth = isChosen ? (0.9 + prob * 1.7) : 0.6;
+        ctx.beginPath();
+        ctx.moveTo(lastX, yA);
+        ctx.bezierCurveTo(mx, yA, mx, oy, outX - 6, oy);
+        ctx.stroke();
+      }
+
+      const label = `${cleanWord(cand.text)} ${Math.round(cand.prob * 100)}%`;
+      ctx.font = isChosen ? '700 12px Georgia, serif' : '500 11px Georgia, serif';
+      const tw = Math.min(padRight - 24, ctx.measureText(label).width + 14);
+      ctx.fillStyle = isChosen ? '#dcfce7' : '#fbfaf7';
+      ctx.strokeStyle = isChosen ? '#15803d' : '#d6d1c6';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(outX - 4, oy - 11, tw, 22, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = isChosen ? '#14532d' : '#57534c';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, outX + 3, oy);
+    }
+  }
+
+  // 4. Input Word Badge on left
+  const prevTok = (tok && tok.pred_from_pos !== undefined) ? S.tokens[tok.pred_from_pos] : null;
+  const inLabel = prevTok ? cleanWord(prevTok.text) : 'Input';
+  const inCy = padTop + usableH * 0.5;
+  ctx.font = '600 11.5px Georgia, serif';
+  const inTw = Math.min(padLeft - 18, Math.max(46, ctx.measureText(inLabel).width + 16));
+  ctx.fillStyle = '#fbfaf7';
+  ctx.strokeStyle = '#cfc9bc';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(6, inCy - 12, inTw, 24, 6);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#191816';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(inLabel.slice(0, 9), 6 + inTw / 2, inCy);
+
+  // 5. Neuron Dots + Floating Layer Guesses
+  const lens = tok && tok.logit_lens ? tok.logit_lens : [];
+  const labelStride = L > 10 ? 2 : 1;
+
+  for (let c = 0; c < numCols; c++) {
+    const x = colX(c), act = cols[c];
+    const colP = c / Math.max(1, numCols - 1);
+    const colBoost = waveP >= 0 ? Math.max(0, 1 - Math.abs(waveP - colP) * 4.5) : 0;
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    if (c === 0) {
+      ctx.fillStyle = '#8c867c';
+      ctx.font = '600 9.5px ui-monospace, monospace';
+      ctx.fillText('IN', x, 16);
+    } else if (lens[c - 1] && ((c - 1) % labelStride === 0 || c === L)) {
+      const guess = cleanWord(lens[c - 1].top1_text).slice(0, 9);
+      const isFinal = (c === L);
+      ctx.fillStyle = isFinal ? '#15803d' : '#57534c';
+      ctx.font = (isFinal ? '700 ' : '500 ') + '10.5px Georgia, serif';
+      ctx.fillText(guess, x, 16);
+    }
+
+    for (let u = 0; u < N; u++) {
+      const y = nodeY(u), v = act[u], mag = Math.abs(v), isPos = v >= 0;
+      const rad = 2.0 + mag * 2.8 + colBoost * 1.0;
+
+      ctx.fillStyle = isPos
+        ? `rgba(37,99,235,${(0.18 + mag * 0.78).toFixed(2)})`
+        : `rgba(217,72,59,${(0.18 + mag * 0.78).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(x, y, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+init();
+</script>
+</body>
+</html>

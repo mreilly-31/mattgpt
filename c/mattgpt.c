@@ -36,6 +36,8 @@
 
 #ifdef USE_ACCELERATE
 #include <Accelerate/Accelerate.h>
+#elif defined(USE_OPENBLAS)
+#include <cblas.h>
 #endif
 
 #ifdef USE_GCD
@@ -122,7 +124,7 @@ static void sgemm_rm(
   float *C,
   int ldc
 ) {
-#ifdef USE_ACCELERATE
+#if defined(USE_ACCELERATE) || defined(USE_OPENBLAS)
   cblas_sgemm(
     CblasRowMajor,
     transA ? CblasTrans : CblasNoTrans,

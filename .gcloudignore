@@ -1,0 +1,19 @@
+# Explicit allowlist for Cloud Run source upload (~530 MB: MattGPT-138M + C engine + Glass-Box)
+*
+!Dockerfile
+!.dockerignore
+!c/
+c/*
+!c/Makefile
+!c/bpe.h
+!c/mattgpt.c
+!c/glassbox_lib.c
+!c/metal_backend.h
+!glassbox/
+glassbox/*
+!glassbox/server.py
+!glassbox/index.html
+!checkpoints/
+checkpoints/*
+!checkpoints/mattgpt_32k.bpe
+!checkpoints/mattgpt_138m_chat.c.ckpt
